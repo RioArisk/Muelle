@@ -5,7 +5,7 @@
 mod tests;
 mod usb;
 mod visibility;
-mod worker;
+pub(crate) mod worker;
 
 use std::{
     env,

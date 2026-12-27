@@ -607,6 +607,21 @@ impl App {
                 x: anchor.x,
                 y: anchor.y,
             };
+            use crate::menubar::center::Page;
+            let page = match cell.action {
+                StatusAction::Network => Some(Page::Wifi),
+                StatusAction::QuickSettings => Some(Page::Home),
+                StatusAction::Bluetooth => Some(Page::Bluetooth),
+                _ => None,
+            };
+            if let Some(page) = page
+                && let Some(bar) = &mut self.menubar
+                && bar.shown_for_controls()
+            {
+                self.dock_status.volume_popup = None;
+                bar.open_center(&self.gfx, page)?;
+                return Ok(None);
+            }
             match cell.action {
                 StatusAction::Network => {
                     self.dock_status.volume_popup = None;

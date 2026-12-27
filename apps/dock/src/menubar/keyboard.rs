@@ -103,7 +103,7 @@ fn space_action(key: u16, repeated: bool, modified: bool) -> bool {
 
 impl MenuBar {
     fn music_shown(&self) -> bool {
-        self.panel == Some(Island::Music)
+        matches!(self.panel, Some(Island::Music | Island::Center))
             && self.visible
             && (!self.auto_hide || self.revealed)
             && self.panel_span.width() > 0.0
@@ -147,6 +147,9 @@ impl MenuBar {
                 .is_some_and(MusicKeyboard::owns_focus)
         {
             return Ok(());
+        }
+        if self.panel == Some(Island::Center) {
+            return self.center_key(gfx, key, repeated);
         }
         if key == 0x1b {
             if self.library_open && !self.library_search.is_empty() {

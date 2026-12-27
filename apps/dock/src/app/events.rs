@@ -441,6 +441,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::DpiChanged => {}
                 MirrorEvent::Context(x, y) => context = Some((x, y)),
                 MirrorEvent::Press(x, y) => {
+                    bar.press_center(x, y);
                     bar.press_shelf(x, y);
                     bar.press_tray(x, y);
                     if !bar.press_progress(&gfx, x, y)?
@@ -510,6 +511,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
 pub fn menu_bar_slider_press(x: f32, y: f32) {
     with_app("volumen", |app| {
         if let Some(bar) = &mut app.menubar {
+            bar.press_center(x, y);
             bar.press_shelf(x, y);
             bar.press_tray(x, y);
         }
@@ -641,6 +643,13 @@ pub fn menu_bar_music_levels_changed() {
 pub fn menu_bar_audio_changed() {
     with_app("audio", |app| match &mut app.menubar {
         Some(bar) => bar.audio_changed(&app.gfx),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_center_timer(hwnd: HWND) {
+    with_app("control center", |app| match &mut app.menubar {
+        Some(bar) => bar.center_timer(&app.gfx, hwnd),
         None => Ok(()),
     });
 }

@@ -67,7 +67,11 @@ impl MenuBar {
         if let Some(watch) = &mut self.airplane_watch {
             watch.arm();
         }
+        let before = self.status.network;
         self.update_status();
+        if before != self.status.network {
+            self.center_update();
+        }
         self.watch_network();
         let audio_changed = self
             .audio
@@ -99,6 +103,9 @@ impl MenuBar {
             .audio
             .as_ref()
             .is_some_and(AudioWatch::take_default_changed);
+        if route_changed {
+            self.center_update();
+        }
         if route_changed && let Some(meter) = &self.music_meter {
             meter.rebind();
         }
@@ -176,6 +183,7 @@ impl MenuBar {
         if look.status.bluetooth_on == on {
             return Ok(());
         }
+        self.center_update();
         look.status.bluetooth_on = on;
         self.apply_look(gfx, look)
     }
@@ -295,6 +303,7 @@ impl MenuBar {
             .map(|hit| hit.action)
         {
             match action {
+                IslandAction::Center(cmd) => return self.center_release(gfx, cmd, x),
                 IslandAction::Notice(button) => {
                     self.press_notice(button);
                     return Ok(());
@@ -477,6 +486,7 @@ impl MenuBar {
         }
         // A second click on the speaker closes its panel, as macOS does.
         let icon_panel_was_open = self.panel.filter(|panel| panel.hangs_from_icon());
+        let open_center = (self.panel == Some(Island::Center)).then(|| self.center.anchor());
         self.dismiss_island(gfx)?;
         let hit = self
             .zones
@@ -503,7 +513,17 @@ impl MenuBar {
             Some(Action::AccessoryIndicator) => {}
             // The dock opens it: it knows the apps that are running.
             Some(Action::SystemMenu) => {}
-            Some(Action::QuickSettings) => launcher::open_quick_settings_from(origin),
+            Some(icon @ (Action::QuickSettings | Action::Network | Action::Bluetooth)) => {
+                if open_center != Some(icon) {
+                    use super::center::Page;
+                    let page = match icon {
+                        Action::Bluetooth => Page::Bluetooth,
+                        Action::Network => Page::Wifi,
+                        _ => Page::Home,
+                    };
+                    self.open_center(gfx, page)?;
+                }
+            }
             Some(Action::Notifications) => launcher::open_notifications_from(origin),
             Some(Action::Clock) => match &self.clock_target {
                 // A target that no longer opens (an uninstalled app) falls
@@ -514,8 +534,6 @@ impl MenuBar {
             Some(Action::Power) => {
                 let _ = launcher::open_from("ms-settings:powersleep", origin);
             }
-            // Windows' own list of networks, anchored under the clicked icon.
-            Some(Action::Network) => launcher::open_network_list_from(origin),
             // Without an output device there is nothing to slide: Windows'
             // own sound page says why.
             Some(Action::Sound) if self.status.volume.is_none() => {
@@ -529,9 +547,6 @@ impl MenuBar {
             Some(Action::Search) => crate::search_worker::open(),
             Some(Action::TaskView) => launcher::open_task_view(),
             Some(Action::Widgets) => launcher::open_widgets(),
-            Some(Action::Bluetooth) => {
-                let _ = launcher::open_from("ms-settings:bluetooth", origin);
-            }
             Some(Action::SystemMonitor) => {
                 let _ = launcher::open_from("taskmgr.exe", origin);
             }
@@ -1077,7 +1092,14 @@ impl MenuBar {
             .look
             .as_ref()
             .is_some_and(|old| old.screen != look.screen || old.scale != look.scale);
-        if !matches!(look.panel, Some(Island::Music | Island::Volume)) || moved {
+        if look.panel != Some(Island::Center) {
+            self.center.close(self.hwnd);
+        }
+        if !matches!(
+            look.panel,
+            Some(Island::Music | Island::Volume | Island::Center)
+        ) || moved
+        {
             self.release_volume(None)?;
             self.release_library_scroll(gfx, None)?;
             self.release_library_search(gfx, None)?;
@@ -1092,7 +1114,7 @@ impl MenuBar {
         {
             self.cancel_progress();
         }
-        if self.look.as_ref() == Some(&look) {
+        if !std::mem::take(&mut self.center.dirty) && self.look.as_ref() == Some(&look) {
             self.sync_mirrors(gfx);
             self.sync_music_meter();
             return Ok(());
@@ -1105,6 +1127,7 @@ impl MenuBar {
         // A crowded bar can have no room even for a compact trigger. Do not
         // keep a ghost popup that reappears by itself when space returns.
         if look.panel.is_some() && self.panel_span.width() <= 0.0 {
+            self.center.close(self.hwnd);
             self.panel = None;
             look.panel = None;
             self.build(gfx, &look)?;

@@ -212,6 +212,26 @@ impl MenuBar {
             (point.x - self.bounds.left) as f32,
             (point.y - self.bounds.top) as f32,
         );
+        if self.panel == Some(super::Island::Center)
+            && self.center.paged()
+            && self.panel_exit.is_none()
+            && x >= self.panel_span.left
+            && x < self.panel_span.right
+            && y >= self.scale * super::HEIGHT
+            && y <= self.scale * (super::HEIGHT + super::PANEL_GAP + super::center::HEIGHT)
+        {
+            use super::center::Command;
+            self.center_action(
+                gfx,
+                if delta > 0 {
+                    Command::Previous
+                } else {
+                    Command::Next
+                },
+                x,
+            )?;
+            return Ok(true);
+        }
         if self.scroll_app_volume_at(gfx, x, y, delta)? {
             return Ok(true);
         }

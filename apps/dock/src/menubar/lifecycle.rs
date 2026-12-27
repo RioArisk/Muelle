@@ -274,6 +274,7 @@ impl MenuBar {
             bluetooth: primary
                 .then(|| bluetooth::Monitor::new(hwnd.0 as isize, BLUETOOTH_CHANGED).ok())
                 .flatten(),
+            center: Default::default(),
             icon_row_span: Span::default(),
             held: None,
             picture: None,
@@ -397,6 +398,10 @@ impl MenuBar {
             self.cancel_island_hover();
             self.cancel_panel_close();
             self.keyboard = None;
+            if self.panel == Some(Island::Center) {
+                self.center.close(self.hwnd);
+                self.panel = None;
+            }
             self.cancel_progress();
             self.release_volume(None)?;
             self.release_app_volume(None);

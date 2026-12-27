@@ -160,6 +160,10 @@ pub(super) unsafe extern "system" fn mirror_proc(
             }
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }
+        WM_TIMER if w.0 == super::center::TIMER => {
+            app::menu_bar_center_timer(hwnd);
+            return LRESULT(0);
+        }
         WM_TIMER if w.0 == POINTER_TIMER => MirrorEvent::CheckPointer,
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => MirrorEvent::IslandHover,
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
@@ -271,6 +275,7 @@ pub(super) unsafe extern "system" fn bar_proc(
             }
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }
+        WM_TIMER if w.0 == super::center::TIMER => app::menu_bar_center_timer(hwnd),
         WM_TIMER if w.0 == POINTER_TIMER => app::menu_bar_check_pointer(),
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => app::menu_bar_island_hover_tick(),
         WM_TIMER if w.0 == VOLUME_TIMER => app::menu_bar_volume_flush(),

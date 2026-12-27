@@ -1,3 +1,16 @@
+diff --git a/apps/dock/Cargo.toml b/apps/dock/Cargo.toml
+index 7feea7164b24c2b5a4aa5b8c439b13144f105c34..ea3e6e7fc5cba039548db617c31687e445d487c4 100644
+--- a/apps/dock/Cargo.toml
++++ b/apps/dock/Cargo.toml
+@@ -50,6 +50,8 @@ windows = { workspace = true, features = [
+     "UI_Composition_Desktop",
+     "Win32_Foundation",
+     "Win32_Devices_HumanInterfaceDevice",
++    "Win32_NetworkManagement_WiFi",
++    "Win32_Devices_Display",
+     "Win32_Graphics_Direct2D",
+     "Win32_Graphics_Direct2D_Common",
+     "Win32_Graphics_Direct3D",
 diff --git a/apps/dock/build.rs b/apps/dock/build.rs
 index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..de7305e7094bca7e4ffa4196eb79b652bc1d5f28 100644
 --- a/apps/dock/build.rs
@@ -14,10 +27,86 @@ index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..de7305e7094bca7e4ffa4196eb79b652
      // Complete publisher details: unsigned programs with blank ones are what
      // antivirus heuristics distrust most (issue #82).
      resources.set("CompanyName", "Muelle");
+diff --git a/apps/dock/src/accessories.rs b/apps/dock/src/accessories.rs
+index 4a249135421075e130143f56434e495599aefd48..e4bde96f8e080efbf50d46fae4a64818cb630c25 100644
+--- a/apps/dock/src/accessories.rs
++++ b/apps/dock/src/accessories.rs
+@@ -5,7 +5,7 @@
+ mod tests;
+ mod usb;
+ mod visibility;
+-mod worker;
++pub(crate) mod worker;
+ 
+ use std::{
+     env,
+diff --git a/apps/dock/src/accessories/worker.rs b/apps/dock/src/accessories/worker.rs
+index cce6bd425f4e63cd4374c2a26cce7bf0f4ee3a19..478be763a3eb2fe901e1b4c0f20e409824790844 100644
+--- a/apps/dock/src/accessories/worker.rs
++++ b/apps/dock/src/accessories/worker.rs
+@@ -25,15 +25,15 @@ use super::{Frame, usb, visibility};
+ 
+ // Optional Windows compatibility property, not a device protocol or a public
+ // promise of battery support. Missing/invalid values remain unknown.
+-const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
++pub(crate) const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+ const BT_ADDRESS: &str = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
+ const PRESENT: &str = "System.Devices.Present";
+ const CONTAINER: &str = "System.Devices.ContainerId";
+-const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
++pub(crate) const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
+ const AEP_ADDRESS: &str = "System.Devices.Aep.DeviceAddress";
+-const CONNECTED: &str = "System.Devices.Aep.IsConnected";
++pub(crate) const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+ const CATEGORY: &str = "System.Devices.Aep.Category";
+-const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
++pub(crate) const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
+ // Include Bluetooth, HID and MEDIA classes plus Bluetooth Classic/HFP/LE
+ // enumerator nodes (`BTHENUM`, `BTHLE`/`BTHLEDEVICE`, `BTHHFENUM`) where
+ // Windows keeps headphone and earbud batteries even under the System class
+@@ -265,7 +265,7 @@ fn watch(
+     Ok(watch)
+ }
+ 
+-fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
++pub(crate) fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
+     info.Properties()
+         .ok()?
+         .Lookup(&HSTRING::from(name))
+@@ -273,12 +273,12 @@ fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
+         .cast()
+         .ok()
+ }
+-fn container(info: &DeviceInformation, name: &str) -> Option<String> {
++pub(crate) fn container(info: &DeviceInformation, name: &str) -> Option<String> {
+     let id = property(info, name)?.GetGuid().ok()?;
+     (id != windows::core::GUID::zeroed()).then(|| format!("{id:?}"))
+ }
+ 
+-fn battery_percent(info: &DeviceInformation) -> Option<u8> {
++pub(crate) fn battery_percent(info: &DeviceInformation) -> Option<u8> {
+     let value = property(info, BATTERY)?;
+     let raw = value
+         .GetUInt8()
 diff --git a/apps/dock/src/app.rs b/apps/dock/src/app.rs
-index d56bba9e06b2a167cb267ea5d94fb93dea698645..bb641a9cfe3d0e9c006219634f61f0f263761f5d 100644
+index d56bba9e06b2a167cb267ea5d94fb93dea698645..91f5ce498cd713c9eb2e2430ba7f0742dc09f721 100644
 --- a/apps/dock/src/app.rs
 +++ b/apps/dock/src/app.rs
+@@ -125,10 +125,10 @@ pub use events::{
+     folder_stack_scroll, folder_stack_tick, group_view_menu, group_view_moved, group_view_press,
+     group_view_press_lost, group_view_release, group_view_tick, menu_bar_accessories_changed,
+     menu_bar_accessories_reset, menu_bar_app_sessions_loaded, menu_bar_app_volume_flush,
+-    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
+-    menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
+-    menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_input_tick,
+-    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
++    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_center_timer,
++    menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
++    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
++    menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+     menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
+     menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
+     menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_shelf_changed,
 @@ -359,6 +359,8 @@ const DOCK_ACCESSORIES_TIMER: usize = 34;
  const DOCK_QUOTE_TIMER: usize = 35;
  /// The minutes left to concentrate; only while there is a session.
@@ -347,8 +436,34 @@ index f3eda76d3377dec4d8612a4607d64233accfd10a..3b8131927515cfba42ed4dfc34a722d0
 +        assert_eq!(state.revision, before + 3);
 +    }
 +}
+diff --git a/apps/dock/src/app/dock_status.rs b/apps/dock/src/app/dock_status.rs
+index 2bebacea7c8538cee0a4c88d160bf0efd617c62d..337af283f06f5a91b1d846be32154a30bd66a7f5 100644
+--- a/apps/dock/src/app/dock_status.rs
++++ b/apps/dock/src/app/dock_status.rs
+@@ -607,6 +607,21 @@ impl App {
+                 x: anchor.x,
+                 y: anchor.y,
+             };
++            use crate::menubar::center::Page;
++            let page = match cell.action {
++                StatusAction::Network => Some(Page::Wifi),
++                StatusAction::QuickSettings => Some(Page::Home),
++                StatusAction::Bluetooth => Some(Page::Bluetooth),
++                _ => None,
++            };
++            if let Some(page) = page
++                && let Some(bar) = &mut self.menubar
++                && bar.shown_for_controls()
++            {
++                self.dock_status.volume_popup = None;
++                bar.open_center(&self.gfx, page)?;
++                return Ok(None);
++            }
+             match cell.action {
+                 StatusAction::Network => {
+                     self.dock_status.volume_popup = None;
 diff --git a/apps/dock/src/app/events.rs b/apps/dock/src/app/events.rs
-index a5a04ee9418dead25e94a5dbfcfbe7047a8b039d..c3d8c75e5a8729de95323a6d38aeb90fde7a6301 100644
+index a5a04ee9418dead25e94a5dbfcfbe7047a8b039d..ca54a5765f8107a3696a7b691e9e14f116238cf3 100644
 --- a/apps/dock/src/app/events.rs
 +++ b/apps/dock/src/app/events.rs
 @@ -93,6 +93,17 @@ pub(super) unsafe extern "system" fn on_win_event(
@@ -369,7 +484,37 @@ index a5a04ee9418dead25e94a5dbfcfbe7047a8b039d..c3d8c75e5a8729de95323a6d38aeb90f
      if event == EVENT_SYSTEM_MINIMIZESTART {
          with_app("minimizar", |app| app.on_minimize_start(hwnd.0 as isize));
      } else if event == EVENT_SYSTEM_MINIMIZEEND {
-@@ -1214,6 +1225,13 @@ pub(super) unsafe extern "system" fn wndproc(
+@@ -430,6 +441,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) ->
+                 MirrorEvent::DpiChanged => {}
+                 MirrorEvent::Context(x, y) => context = Some((x, y)),
+                 MirrorEvent::Press(x, y) => {
++                    bar.press_center(x, y);
+                     bar.press_shelf(x, y);
+                     bar.press_tray(x, y);
+                     if !bar.press_progress(&gfx, x, y)?
+@@ -499,6 +511,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) ->
+ pub fn menu_bar_slider_press(x: f32, y: f32) {
+     with_app("volumen", |app| {
+         if let Some(bar) = &mut app.menubar {
++            bar.press_center(x, y);
+             bar.press_shelf(x, y);
+             bar.press_tray(x, y);
+         }
+@@ -634,6 +647,13 @@ pub fn menu_bar_audio_changed() {
+     });
+ }
+ 
++pub fn menu_bar_center_timer(hwnd: HWND) {
++    with_app("control center", |app| match &mut app.menubar {
++        Some(bar) => bar.center_timer(&app.gfx, hwnd),
++        None => Ok(()),
++    });
++}
++
+ pub fn menu_bar_bluetooth_changed() {
+     with_app("Bluetooth", |app| match &mut app.menubar {
+         Some(bar) => bar.bluetooth_changed(&app.gfx),
+@@ -1214,6 +1234,13 @@ pub(super) unsafe extern "system" fn wndproc(
          WM_TIMER if w.0 == SWITCHER_TIMER => {
              with_app("Alt+Tab", App::check_task_switcher);
          }
@@ -908,8 +1053,2372 @@ index 1c45d236c8ae7726fc8fdc5444f2602a1b757a71..52319c3c48ba1637884c1b0dd580e481
      #[cfg(test)]
      pub fn test_snapshot(track: Track) -> Self {
          let (wake, _inbox) = mpsc::sync_channel(1);
+diff --git a/apps/dock/src/menubar.rs b/apps/dock/src/menubar.rs
+index c056e2c50b078b1eee25f3bd4337d698ec8f982e..8943feddaaf4dbbb946183f522797e65dd15aeae 100644
+--- a/apps/dock/src/menubar.rs
++++ b/apps/dock/src/menubar.rs
+@@ -2,8 +2,7 @@
+ //!
+ //! Hiding the Windows taskbar also hides its clock and status area; this bar
+ //! brings them back: the name of the app in front, the battery, a control
+-//! center button (opens the Windows quick settings: network, volume,
+-//! brightness) and the date and time (opens the notification center).
++//! center button (opens a native connectivity and audio panel) and the date and time (opens the notification center).
+ //!
+ //! Cost while idle: one timer that fires once a minute, on the minute, to
+ //! redraw the clock. Everything else is event-driven.
+@@ -16,6 +15,7 @@
+ //! Widgets appear only if the user has them on the Windows taskbar. Network
+ //! and volume changes arrive through separate notifications; nothing polls.
+ 
++pub(crate) mod center;
+ mod clock;
+ pub(crate) mod controls;
+ mod events;
+@@ -551,6 +551,7 @@ impl Look {
+             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
+             Some(Island::Music) => self.player_height(),
+             Some(Island::Volume) => volume_mixer::VERTICAL_PANEL_HEIGHT,
++            Some(Island::Center) => center::HEIGHT,
+             Some(Island::Notice) => NOTICE_HEIGHT,
+             Some(Island::Usage) => self.usage_content_height(),
+             Some(Island::Shelf) => shelf_panel::height(&self.shelf),
+@@ -560,7 +561,7 @@ impl Look {
+ 
+     fn panel_height(&self) -> f32 {
+         let natural = self.panel_content_height();
+-        if self.panel == Some(Island::Usage) {
++        if matches!(self.panel, Some(Island::Usage | Island::Center)) {
+             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
+                 - HEIGHT
+                 - PANEL_GAP
+@@ -579,6 +580,7 @@ pub(crate) enum Island {
+     /// The volume slider under the speaker icon (issue #55): not opened
+     /// from the island, so it has no trigger there.
+     Volume,
++    Center,
+     /// A Claude Code notice, which stays until it is answered or expires.
+     Notice,
+     /// Copies of files dropped on the bar, to drag into another app.
+@@ -588,7 +590,7 @@ pub(crate) enum Island {
+ impl Island {
+     /// Whether it hangs under an icon of the bar rather than the island.
+     fn hangs_from_icon(self) -> bool {
+-        self == Island::Volume
++        matches!(self, Island::Volume | Island::Center)
+     }
+ }
+ 
+@@ -654,6 +656,7 @@ pub(crate) struct VolumeTrack {
+ 
+ #[derive(Clone, Copy)]
+ pub(crate) enum IslandAction {
++    Center(center::Command),
+     Toggle(Island),
+     Media(MediaControl),
+     Player(u64),
+@@ -985,6 +988,7 @@ impl Drop for ExitAnimation {
+ }
+ 
+ pub struct MenuBar {
++    center: center::Center,
+     bluetooth: Option<bluetooth::Monitor>,
+     /// In the bar row, where the pointer keeps the volume slider open: the
+     /// speaker and the width of the slider under it. Empty while closed.
+diff --git a/apps/dock/src/menubar/center.rs b/apps/dock/src/menubar/center.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ef3f0bf95cba652ad18208cf390db911d047ad4
+--- /dev/null
++++ b/apps/dock/src/menubar/center.rs
+@@ -0,0 +1,711 @@
++//! A single native flyout for the three connectivity entry points.
++//! A result belongs to one receiver on one bar; navigating or closing drops it.
++//! The UI never waits on device I/O. Writes cannot overlap, even across bars.
++mod draw;
++mod service;
++mod wlan;
++
++use super::{Action, Island, IslandAction, MenuBar};
++use crate::gfx::Gfx;
++use anyhow::Result;
++use muelle_shell::launcher;
++use service::{Fault, Job, Snapshot};
++use std::{
++    sync::{
++        atomic::{AtomicBool, AtomicUsize, Ordering},
++        mpsc::{self, Receiver, TryRecvError},
++    },
++    time::{Duration, Instant},
++};
++use windows::{
++    Devices::Radios::Radio,
++    Win32::{
++        Foundation::{HWND, POINT},
++        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
++        UI::WindowsAndMessaging::{KillTimer, SetTimer},
++    },
++};
++
++pub(super) const TIMER: usize = 15;
++pub(super) const HEIGHT: f32 = 360.;
++#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
++pub(crate) enum Page {
++    #[default]
++    Home,
++    Wifi,
++    Bluetooth,
++    Nearby,
++    Sound,
++    Display,
++}
++impl Page {
++    fn anchor(self) -> Action {
++        match self {
++            Self::Wifi => Action::Network,
++            Self::Bluetooth => Action::Bluetooth,
++            _ => Action::QuickSettings,
++        }
++    }
++    fn parent(self) -> Self {
++        if self == Self::Nearby {
++            Self::Bluetooth
++        } else {
++            Self::Home
++        }
++    }
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Command {
++    Go(Page),
++    Refresh,
++    Toggle(bool),
++    Network(usize),
++    Device(usize),
++    Output(usize),
++    System(&'static str),
++    Previous,
++    Next,
++    Level(i16),
++    LevelAt,
++}
++struct Pending {
++    rx: Receiver<(Snapshot, Option<Fault>)>,
++    started: Instant,
++    writing: bool,
++}
++#[derive(Default)]
++pub(super) struct Center {
++    anchor: Option<Action>,
++    page: Page,
++    state: Snapshot,
++    pending: Option<Pending>,
++    fault: Option<Fault>,
++    pressed: Option<Command>,
++    last_switch: Option<(Command, Instant)>,
++    capacity: usize,
++    offset: usize,
++    focus: Option<usize>,
++    pub(super) dirty: bool,
++}
++impl Center {
++    pub(super) fn anchor(&self) -> Action {
++        self.anchor.unwrap_or(Action::QuickSettings)
++    }
++    fn stop(&mut self, hwnd: HWND) {
++        self.pressed = None;
++        if self.pending.take().is_some() {
++            // SAFETY: On the owner thread, our dedicated timer ID.
++            unsafe {
++                let _ = KillTimer(Some(hwnd), TIMER);
++            }
++        }
++    }
++    pub(super) fn close(&mut self, hwnd: HWND) {
++        if self.anchor.is_some() {
++            self.stop(hwnd);
++            *self = Self::default();
++        }
++    }
++    // The first activation is immediate. A very fast second release may
++    // arrive after the Windows notification and invert the new state.
++    fn accept_switch(&mut self, cmd: Command, now: Instant) -> bool {
++        if !matches!(
++            cmd,
++            Command::Toggle(_) | Command::Network(_) | Command::Device(_)
++        ) {
++            return true;
++        }
++        if self.last_switch.is_some_and(|(last, at)| {
++            (cmd == last
++                || matches!(
++                    (last, cmd),
++                    (Command::Network(_), Command::Network(_))
++                        | (Command::Device(_), Command::Device(_))
++                ))
++                && now.saturating_duration_since(at) < Duration::from_millis(400)
++        }) {
++            return false;
++        }
++        self.last_switch = Some((cmd, now));
++        true
++    }
++    fn writing(&self) -> bool {
++        self.pending.as_ref().is_some_and(|p| p.writing)
++    }
++    fn busy(&self) -> bool {
++        self.pending.is_some()
++    }
++}
++static ACTIVE: AtomicUsize = AtomicUsize::new(0);
++static WRITING: AtomicBool = AtomicBool::new(false);
++struct Permit(bool);
++impl Permit {
++    fn acquire(write: bool) -> Option<Self> {
++        ACTIVE
++            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
++                (n < 4).then_some(n + 1)
++            })
++            .ok()?;
++        if write && WRITING.swap(true, Ordering::AcqRel) {
++            ACTIVE.fetch_sub(1, Ordering::Release);
++            return None;
++        }
++        Some(Self(write))
++    }
++}
++impl Drop for Permit {
++    fn drop(&mut self) {
++        if self.0 {
++            WRITING.store(false, Ordering::Release);
++        }
++        ACTIVE.fetch_sub(1, Ordering::Release);
++    }
++}
++impl MenuBar {
++    // Treat a click as a press/release pair on the same command. Snapshot
++    // replacement invalidates the press even if a new row reuses the index.
++    pub fn press_center(&mut self, x: f32, y: f32) {
++        self.center.pressed = self
++            .island_hits
++            .iter()
++            .find(|hit| hit.at(x, y))
++            .and_then(|hit| match hit.action {
++                IslandAction::Center(command) => Some(command),
++                _ => None,
++            });
++    }
++    pub(super) fn center_release(&mut self, gfx: &Gfx, cmd: Command, x: f32) -> Result<()> {
++        if self.center.pressed.take() != Some(cmd) {
++            return Ok(());
++        }
++        self.center_action(gfx, cmd, x)
++    }
++    fn center_job(&mut self, job: Job) {
++        let hwnd = self.hwnd;
++        let point = POINT {
++            x: self.bounds.left + (self.bounds.right - self.bounds.left) / 2,
++            y: self.bounds.top + 1,
++        };
++        let c = &mut self.center;
++        c.stop(hwnd);
++        c.dirty = true;
++        c.fault = None;
++        c.focus = None;
++        let page = c.page;
++        let writing = job.writes();
++        let Some(permit) = Permit::acquire(writing) else {
++            c.fault = Some(Fault::Unavailable);
++            return;
++        };
++        let (tx, rx) = mpsc::sync_channel(1);
++        // Arm delivery before dispatch so a timer failure cannot start a write
++        // for which the user will never see the result.
++        // SAFETY: Alive on this thread. Timer exists only while the job is pending.
++        if unsafe { SetTimer(Some(hwnd), TIMER, 80, None) } == 0 {
++            c.fault = Some(Fault::Unavailable);
++            return;
++        }
++        c.pending = Some(Pending {
++            rx,
++            started: Instant::now(),
++            writing,
++        });
++        let spawn = std::thread::Builder::new()
++            .name("muelle-control".into())
++            .spawn(move || {
++                // SAFETY: Private background apartment. Balance only successful initialisation.
++                let ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
++                let reply = if ok {
++                    service::run(page, job, point)
++                } else {
++                    (Snapshot::default(), Some(Fault::Unavailable))
++                };
++                if ok {
++                    unsafe { CoUninitialize() };
++                }
++                drop(permit);
++                let _ = tx.send(reply);
++            });
++        if spawn.is_err() {
++            c.stop(hwnd);
++            c.fault = Some(Fault::Unavailable);
++        }
++    }
++    fn center_page(&mut self, page: Page) {
++        let c = &mut self.center;
++        c.page = page;
++        c.offset = 0;
++        c.state = Snapshot::default();
++        self.center_job(Job::Read);
++    }
++    pub(super) fn center_update(&mut self) {
++        if self.panel == Some(Island::Center)
++            && self.panel_exit.is_none()
++            && !self.center.busy()
++            && matches!(
++                self.center.page,
++                Page::Wifi | Page::Bluetooth | Page::Sound | Page::Home
++            )
++        {
++            self.center_job(Job::Read);
++        }
++    }
++    pub fn center_timer(&mut self, gfx: &Gfx, hwnd: HWND) -> Result<()> {
++        if hwnd != self.hwnd {
++            if let Some(index) = self.mirrors.iter().position(|m| m.hwnd == hwnd) {
++                return self.lend(index, |bar| bar.center_timer(gfx, hwnd));
++            }
++            return Ok(());
++        }
++        let c = &mut self.center;
++        if self.panel != Some(Island::Center) || self.panel_exit.is_some() {
++            c.stop(hwnd);
++            return Ok(());
++        }
++        if let Some(p) = &c.pending {
++            match p.rx.try_recv() {
++                Ok((mut state, fault)) => {
++                    if c.page == Page::Bluetooth
++                        && let Some(watch) = &self.accessories
++                    {
++                        let snapshot = watch.snapshot();
++                        for peer in &mut state.peers {
++                            if peer.connected == Some(true)
++                                && peer.battery.is_none()
++                                && let Some(device) = snapshot
++                                    .devices
++                                    .iter()
++                                    .find(|d| !d.conflicting && d.id == peer.container)
++                            {
++                                peer.battery = device.percent;
++                            }
++                        }
++                    }
++                    c.state = state;
++                    c.fault = fault;
++                }
++                Err(TryRecvError::Disconnected) => c.fault = Some(Fault::Unavailable),
++                Err(TryRecvError::Empty)
++                    if p.started.elapsed()
++                        < Duration::from_secs(if p.writing { 35 } else { 12 }) =>
++                {
++                    return Ok(());
++                }
++                Err(_) => c.fault = Some(Fault::Timeout),
++            }
++        } else {
++            return Ok(());
++        }
++        c.stop(hwnd);
++        c.dirty = true;
++        c.focus = None;
++        if c.offset >= c.row_count() {
++            c.offset = 0
++        }
++        self.refresh(gfx)
++    }
++    pub(crate) fn open_center(&mut self, gfx: &Gfx, page: Page) -> Result<()> {
++        if self.holds_notice() {
++            return Ok(());
++        }
++        self.center.anchor = Some(page.anchor());
++        self.center_page(page);
++        self.open_icon_panel(gfx, Island::Center)?;
++        self.focus_music();
++        Ok(())
++    }
++    pub(crate) fn shown_for_controls(&self) -> bool {
++        self.shown()
++    }
++    fn center_settings(&mut self, gfx: &Gfx, target: &str) -> Result<()> {
++        let origin = launcher::Origin {
++            hwnd: self.hwnd.0 as isize,
++            x: self.bounds.left + ((self.panel_span.left + self.panel_span.right) / 2.) as i32,
++            y: self.bounds.bottom,
++        };
++        self.keyboard = None;
++        self.dismiss_island(gfx)?;
++        if target == "ms-availablenetworks:" {
++            launcher::open_network_list_from(origin);
++        } else {
++            let _ = launcher::open_from(target, origin);
++        }
++        Ok(())
++    }
++    pub(super) fn center_action(&mut self, gfx: &Gfx, cmd: Command, x: f32) -> Result<()> {
++        if self.panel != Some(Island::Center) {
++            return Ok(());
++        }
++
++        if self.center.writing() && !matches!(cmd, Command::System(_)) {
++            return Ok(());
++        }
++        if self.center.busy() && !matches!(cmd, Command::Go(_) | Command::System(_)) {
++            return Ok(());
++        }
++        if !self.center.accept_switch(cmd, Instant::now()) {
++            return Ok(());
++        }
++        self.center.dirty = true;
++        self.center.focus = None;
++        match cmd {
++            Command::System(uri) => return self.center_settings(gfx, uri),
++            Command::Go(p) => self.center_page(p),
++            Command::Refresh => self.center_job(if self.center.page == Page::Wifi {
++                Job::Scan
++            } else {
++                Job::Read
++            }),
++            Command::Previous | Command::Next => {
++                let n = self.center.capacity.max(1);
++                self.center.pressed = None;
++                self.center.offset = page_offset(
++                    self.center.offset,
++                    self.center.row_count(),
++                    n,
++                    cmd == Command::Next,
++                );
++            }
++            Command::Toggle(wifi) => {
++                let current = if wifi {
++                    self.center.state.wifi
++                } else {
++                    self.center.state.bluetooth
++                };
++                let Some(on) = current else {
++                    return self.center_settings(
++                        gfx,
++                        if wifi {
++                            "ms-settings:network-wifi"
++                        } else {
++                            "ms-settings:bluetooth"
++                        },
++                    );
++                };
++                // Start access requests only from explicit user input, on the UI apartment.
++                match Radio::RequestAccessAsync() {
++                    Ok(op) => self.center_job(Job::Radio(wifi, !on, op)),
++                    Err(_) => self.center.fault = Some(Fault::Permission),
++                }
++            }
++            Command::Network(i) => {
++                if let Some(n) = self.center.state.networks.get(i).cloned() {
++                    if !n.connected && !n.can_join() {
++                        return self.center_settings(gfx, "ms-availablenetworks:");
++                    }
++                    self.center_job(Job::Network(n));
++                }
++            }
++            Command::Device(i) => {
++                if self.center.page == Page::Nearby {
++                    if let Some(peer) = self.center.state.peers.get(i).cloned() {
++                        self.center_job(Job::Pair(peer.id));
++                    }
++                } else {
++                    return self.center_settings(gfx, "ms-settings:bluetooth");
++                }
++            }
++            Command::Output(i) => {
++                if let Some(d) = self.center.state.outputs.get(i)
++                    && !d.default
++                {
++                    self.center_job(Job::Output(d.id.clone()))
++                }
++            }
++            Command::Level(_) | Command::LevelAt => {
++                if let Some(level) = self.center.state.brightness {
++                    let v = if let Command::Level(step) = cmd {
++                        (i16::from(level.percent) + step).clamp(0, 100) as u8
++                    } else {
++                        let pad = 30. * self.scale;
++                        ((x - self.panel_span.left - pad) * 100.
++                            / (self.panel_span.width() - 2. * pad).max(1.))
++                        .round()
++                        .clamp(0., 100.) as u8
++                    };
++                    self.center_job(Job::Brightness(level, v))
++                }
++            }
++        }
++        self.refresh(gfx)
++    }
++    pub(super) fn center_key(&mut self, gfx: &Gfx, key: u16, repeated: bool) -> Result<()> {
++        if key == 0x1b {
++            return self.dismiss_island(gfx);
++        }
++        if key == 8 && self.center.page != Page::Home {
++            return self.center_action(gfx, Command::Go(self.center.page.parent()), 0.);
++        }
++        let hits: Vec<_> = self
++            .island_hits
++            .iter()
++            .filter(|hit| hit.bounds.1 >= self.scale * super::HEIGHT)
++            .copied()
++            .collect();
++        if hits.is_empty() {
++            return Ok(());
++        }
++        let i = self.center.focus.filter(|&i| i < hits.len());
++        match key {
++            9 | 40 | 38 => {
++                self.center.focus = Some(if key == 38 {
++                    i.unwrap_or(0).checked_sub(1).unwrap_or(hits.len() - 1)
++                } else {
++                    i.map_or(0, |v| (v + 1) % hits.len())
++                });
++                self.center.dirty = true;
++                self.refresh(gfx)?;
++            }
++            37 | 39 if self.center.page == Page::Display => {
++                return self.center_action(gfx, Command::Level(if key == 37 { -5 } else { 5 }), 0.);
++            }
++            37 | 39 if self.center.page == Page::Home => {
++                if let Some(v) = self.status.volume
++                    && let Some(audio) = &mut self.audio
++                {
++                    let step = if key == 37 { -2 } else { 2 };
++                    let _ = audio.set_percent((i16::from(v.percent) + step).clamp(0, 100) as u8);
++                }
++            }
++            13 | 32 if !repeated => {
++                if let Some(i) = i {
++                    let hit = hits[i];
++                    if let IslandAction::Center(cmd) = hit.action {
++                        if cmd != Command::LevelAt {
++                            return self.center_action(gfx, cmd, 0.);
++                        }
++                    } else if !matches!(hit.action, IslandAction::Volume(_)) {
++                        let (l, t, r, b) = hit.bounds;
++                        self.click(gfx, (l + r) / 2., (t + b) / 2.)?;
++                    }
++                }
++            }
++            _ => {}
++        }
++        Ok(())
++    }
++}
++impl Center {
++    pub(super) fn paged(&self) -> bool {
++        self.row_count() > self.capacity.max(1)
++    }
++    fn row_count(&self) -> usize {
++        match self.page {
++            Page::Wifi => self.state.networks.len(),
++            Page::Bluetooth | Page::Nearby => self.state.peers.len(),
++            Page::Sound => self.state.outputs.len(),
++            _ => 0,
++        }
++    }
++}
++fn page_offset(current: usize, len: usize, capacity: usize, next: bool) -> usize {
++    if !next {
++        current.saturating_sub(capacity)
++    } else if current.saturating_add(capacity) < len {
++        current + capacity
++    } else {
++        current
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn paging_keeps_last_row_and_never_wraps() {
++        assert_eq!(page_offset(0, 6, 6, true), 0);
++        assert_eq!(page_offset(0, 7, 6, true), 6);
++        assert_eq!(page_offset(6, 7, 6, true), 6);
++        assert_eq!(page_offset(0, 7, 6, false), 0);
++    }
++    #[test]
++    fn first_click_is_immediate_even_when_disabling() {
++        let mut c = Center::default();
++        let t = Instant::now();
++        for wifi in [true, false] {
++            let toggle = Command::Toggle(wifi);
++            assert!(c.accept_switch(toggle, t));
++            assert!(!c.accept_switch(toggle, t + Duration::from_millis(135)));
++            assert!(c.accept_switch(toggle, t + Duration::from_secs(1)));
++        }
++        assert!(c.accept_switch(Command::Network(3), t));
++        assert!(!c.accept_switch(Command::Network(0), t + Duration::from_millis(150)));
++        assert!(c.accept_switch(Command::Go(Page::Home), t));
++    }
++    #[test]
++    fn only_one_outstanding_hardware_write() {
++        let p = Permit::acquire(true);
++        assert!(p.is_some());
++        assert!(Permit::acquire(true).is_none());
++        drop(p);
++        assert!(Permit::acquire(true).is_some());
++    }
++}
++
++#[cfg(test)]
++mod native {
++    use super::*;
++    use crate::{
++        media::Track,
++        menubar::{MenuBarWidgets, Volume},
++    };
++    use anyhow::Context;
++    use muelle_config::Language;
++    use windows::Win32::{
++        Foundation::RECT,
++        System::WinRT::{
++            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
++            DispatcherQueueOptions,
++        },
++    };
++    #[test]
++    #[ignore = "Windows Composition. Hidden bar and synthetic devices only"]
++    fn native_center_layout_and_input() -> Result<()> {
++        // SAFETY: The dispatcher and every UI object are created and dropped on this thread.
++        let _queue = unsafe {
++            CreateDispatcherQueueController(DispatcherQueueOptions {
++                dwSize: size_of::<DispatcherQueueOptions>() as u32,
++                threadType: DQTYPE_THREAD_CURRENT,
++                apartmentType: DQTAT_COM_STA,
++            })?
++        };
++        let gfx = Gfx::new()?;
++        let mut bar = MenuBar::create(&gfx, false, true, MenuBarWidgets::default())?;
++        bar.set_visible(false)?;
++        bar.audio = None;
++        bar.bluetooth = None;
++        bar.status.volume = Some(Volume {
++            muted: false,
++            level: 2,
++            percent: 40,
++        });
++        let mut look = bar.look.clone().context("initial look")?;
++        look.screen = RECT {
++            left: 0,
++            top: 0,
++            right: 1920,
++            bottom: 1080,
++        };
++        look.track = Some(Track::test_fixture());
++        look.status.volume = bar.status.volume;
++        look.status.bluetooth_on = true;
++        look.panel = Some(Island::Center);
++        for (scale, light, language) in [
++            (1., false, Language::Zh),
++            (1.25, true, Language::Zh),
++            (1.5, false, Language::En),
++            (2., true, Language::Zh),
++        ] {
++            look.scale = scale;
++            look.light = light;
++            look.language = language;
++            for page in [
++                Page::Home,
++                Page::Wifi,
++                Page::Bluetooth,
++                Page::Nearby,
++                Page::Sound,
++                Page::Display,
++            ] {
++                bar.panel = look.panel;
++                let c = &mut bar.center;
++                c.anchor = Some(page.anchor());
++                c.page = page;
++                c.state = Snapshot::default();
++                c.fault = None;
++                c.state.wifi = Some(true);
++                c.state.bluetooth = Some(true);
++                c.state.brightness = Some(service::sample_level());
++                for i in 0..9 {
++                    c.state.networks.push(wlan::fixture(i == 0));
++                    c.state.peers.push(service::Peer {
++                        container: String::new(),
++                        name: "Device\n测试".into(),
++                        id: i.to_string(),
++                        battery: Some(90),
++                        connected: Some(i == 0),
++                    });
++                    c.state.outputs.push(muelle_shell::audio_devices::Device {
++                        name: "Audio".into(),
++                        id: i.to_string(),
++                        default: i == 1,
++                    });
++                }
++                c.focus = Some(0);
++                c.dirty = true;
++                bar.apply_look(&gfx, look.clone())?;
++                assert_eq!(bar.panel, Some(Island::Center));
++                let controls: Vec<_> = bar
++                    .island_hits
++                    .iter()
++                    .filter_map(|hit| match hit.action {
++                        IslandAction::Center(command) => Some((command, hit.bounds)),
++                        _ => None,
++                    })
++                    .collect();
++                assert!(!controls.is_empty(), "{page:?}");
++                let top = scale * (super::super::HEIGHT + super::super::PANEL_GAP);
++                for (cmd, (l, t, r, b)) in &controls {
++                    assert!(
++                        *l >= bar.panel_span.left - 1.
++                            && *r <= bar.panel_span.right + 1.
++                            && *t >= top - 2.
++                            && *b <= top + scale * HEIGHT + 2.,
++                        "outside {page:?} {cmd:?}"
++                    );
++                }
++                let has = |cmd| controls.iter().any(|(v, _)| *v == cmd);
++                match page {
++                    Page::Home => {
++                        assert!(has(Command::Toggle(true)) && has(Command::Toggle(false)));
++                        assert!(has(Command::Go(Page::Wifi)) && has(Command::Go(Page::Bluetooth)));
++                        assert!(
++                            bar.island_hits
++                                .iter()
++                                .any(|h| matches!(h.action, IslandAction::Volume(_)))
++                        );
++                        assert!(
++                            bar.island_hits
++                                .iter()
++                                .any(|h| matches!(h.action, IslandAction::Media(_)))
++                        );
++                    }
++                    Page::Wifi => {
++                        assert!(has(Command::Network(0)) && has(Command::Next));
++                        let (_, (l, t, r, b)) = *controls
++                            .iter()
++                            .find(|v| v.0 == Command::Network(0))
++                            .context("network row")?;
++                        bar.press_center((l + r) / 2., (t + b) / 2.);
++                        assert_eq!(bar.center.pressed, Some(Command::Network(0)));
++                        bar.center.stop(bar.hwnd);
++                        assert!(bar.center.pressed.is_none());
++                        bar.center.state.networks.clear();
++                        bar.center.fault = Some(Fault::Location);
++                        bar.center.dirty = true;
++                        bar.apply_look(&gfx, look.clone())?;
++                        assert!(bar.island_hits.iter().any(|h| matches!(
++                            h.action,
++                            IslandAction::Center(Command::System("ms-settings:privacy-location"))
++                        )));
++                        assert!(!bar.island_hits.iter().any(|h| matches!(
++                            h.action,
++                            IslandAction::Center(Command::Network(_))
++                        )));
++                    }
++                    Page::Bluetooth => assert!(has(Command::Go(Page::Nearby))),
++                    Page::Nearby => assert!(has(Command::Device(0))),
++                    Page::Sound => assert!(has(Command::Output(0))),
++                    Page::Display => assert!(has(Command::LevelAt)),
++                }
++            }
++        }
++        look.panel = None;
++        bar.apply_look(&gfx, look)?;
++        assert!(
++            bar.center.anchor.is_none()
++                && bar.center.pending.is_none()
++                && bar.center.state.peers.is_empty()
++        );
++        Ok(())
++    }
++}
+diff --git a/apps/dock/src/menubar/center/draw.rs b/apps/dock/src/menubar/center/draw.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0df17c6b3181a348d5a8bae8a6a73c4d9da8bc13
+--- /dev/null
++++ b/apps/dock/src/menubar/center/draw.rs
+@@ -0,0 +1,718 @@
++//! Windows Composition controls. All layout and hit testing use the same DIP
++//! rectangles. Only text, glyphs and artwork are rasterised at monitor scale.
++use super::{Center, Command as C, Page, service::Fault};
++use crate::menubar::{
++    IslandAction, IslandHit, Look, MenuBar, glyph,
++    island::IslandGeometry,
++    paint::{add_rounded_box, add_visual, rgba},
++};
++use crate::{
++    gfx::{Gfx, Ink},
++    media::Control,
++};
++use anyhow::Result;
++use muelle_config::Language;
++use windows::{
++    UI::{Color, Composition::VisualCollection},
++    core::Interface,
++};
++
++const WIFI: char = '\u{e701}';
++const BACK: char = '\u{e76b}';
++const MORE: char = '\u{e76c}';
++const REFRESH: char = '\u{e72c}';
++const SUN: char = '\u{e706}';
++const CHECK: char = '\u{e73e}';
++const LOCK: char = '\u{e72e}';
++const NOTE: char = '\u{e8d6}';
++const COLOR: char = '\u{e790}';
++const PLAY: char = '\u{e768}';
++const PAUSE: char = '\u{e769}';
++const PREV: char = '\u{e892}';
++const NEXT: char = '\u{e893}';
++fn blue() -> Color {
++    rgba(0, 122, 255, 255)
++}
++
++// Device names, SSIDs and metadata are untrusted. Keep them on one line,
++// strip direction overrides, and cap work before laying out the string.
++fn clean(s: &str) -> String {
++    s.chars().take(192).filter(|c|!c.is_control()&&!matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{2028}'|'\u{2029}')).collect()
++}
++struct Canvas<'a> {
++    gfx: &'a Gfx,
++    layers: &'a VisualCollection,
++    g: IslandGeometry,
++    w: f32,
++    h: f32,
++    zh: bool,
++    hits: Vec<IslandHit>,
++}
++impl Canvas<'_> {
++    fn tr(&self, a: &'static str, b: &'static str) -> &'static str {
++        if self.zh { a } else { b }
++    }
++    fn px(&self, x: f32) -> f32 {
++        self.g.px(x)
++    }
++    fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color) -> Result<()> {
++        if w <= 0. || h <= 0. {
++            return Ok(());
++        }
++        add_rounded_box(
++            &self.gfx.compositor,
++            self.layers,
++            self.px(x),
++            self.px(y),
++            self.px(w),
++            self.px(h),
++            self.px(r.min(w / 2.).min(h / 2.)),
++            fill,
++            None,
++        )
++    }
++    fn card(&self, x: f32, y: f32, w: f32, h: f32) -> Result<()> {
++        let bg = if self.g.light {
++            rgba(255, 255, 255, 142)
++        } else {
++            rgba(255, 255, 255, 23)
++        };
++        add_rounded_box(
++            &self.gfx.compositor,
++            self.layers,
++            self.px(x),
++            self.px(y),
++            self.px(w),
++            self.px(h),
++            self.px(16.),
++            bg,
++            Some(self.g.border()),
++        )
++    }
++    #[allow(clippy::too_many_arguments)] // shared geometry and text parameters for Composition
++    fn text(
++        &self,
++        s: &str,
++        x: f32,
++        y: f32,
++        w: f32,
++        size: f32,
++        bold: bool,
++        alpha: f32,
++    ) -> Result<()> {
++        let s = clean(s);
++        if s.trim().is_empty() || w < 4. {
++            return Ok(());
++        }
++        let t =
++            self.gfx
++                .text_brush_fitted(&s, self.g.scale, size, bold, self.g.ink(), self.px(w))?;
++        add_visual(
++            &self.gfx.compositor,
++            self.layers,
++            &t.brush.cast()?,
++            self.px(x),
++            self.px(y) - (t.height / 2.).round(),
++            t.width,
++            t.height,
++        )?
++        .SetOpacity(alpha)?;
++        Ok(())
++    }
++    fn icon(&self, c: char, x: f32, y: f32, lit: bool, opacity: f32) -> Result<()> {
++        let ink = if lit { Ink::Light } else { self.g.ink() };
++        let b = if c == WIFI {
++            self.gfx.wifi_brush(4, true, self.g.scale, ink)?
++        } else {
++            self.gfx.glyph_brush(&[(c, 1.)], self.g.scale, ink)?
++        };
++        add_visual(
++            &self.gfx.compositor,
++            self.layers,
++            &b.brush.cast()?,
++            self.px(x) - (b.width / 2.).round(),
++            self.px(y) - (b.height / 2.).round(),
++            b.width,
++            b.height,
++        )?
++        .SetOpacity(opacity)?;
++        Ok(())
++    }
++    fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, cmd: C) {
++        self.hits.push(self.g.hit(
++            self.px(x),
++            self.px(y),
++            self.px(w),
++            self.px(h),
++            IslandAction::Center(cmd),
++        ));
++    }
++    fn radio(&mut self, c: &Center, wifi: bool, y: f32, right: f32, connected: bool) -> Result<()> {
++        let enabled = if wifi {
++            c.state.wifi
++        } else {
++            c.state.bluetooth
++        };
++        let on = enabled == Some(true);
++        self.rect(
++            23.,
++            y - 17.,
++            34.,
++            34.,
++            17.,
++            if on { blue() } else { self.g.control_fill() },
++        )?;
++        self.icon(if wifi { WIFI } else { glyph::BLUETOOTH }, 40., y, on, 1.)?;
++        self.hit(15., y - 23., 47., 46., C::Toggle(wifi));
++        let name = if wifi {
++            "Wi-Fi"
++        } else {
++            self.tr("蓝牙", "Bluetooth")
++        };
++        let status = match enabled {
++            Some(true) if connected => self.tr("已连接", "Connected"),
++            Some(true) => self.tr("已打开", "On"),
++            Some(false) => self.tr("已关闭", "Off"),
++            None if c.busy() => self.tr("读取中…", "Checking…"),
++            None => self.tr("在设置中查看", "Open settings"),
++        };
++        self.text(name, 67., y - 9., right - 94., 14., true, 1.)?;
++        self.text(status, 67., y + 10., right - 94., 12., false, 0.73)?;
++        self.icon(MORE, right - 18., y, false, 0.65)?;
++        self.hit(
++            62.,
++            y - 23.,
++            right - 62.,
++            46.,
++            C::Go(if wifi { Page::Wifi } else { Page::Bluetooth }),
++        );
++        Ok(())
++    }
++    fn home(&mut self, c: &Center, look: &Look) -> Result<Option<f32>> {
++        let w = self.w;
++        let right = w - 122.;
++        self.card(12., 12., right - 12., 112.)?;
++        self.radio(
++            c,
++            true,
++            42.,
++            right,
++            matches!(
++                look.status.network,
++                muelle_shell::status::Network::Wifi { .. }
++            ),
++        )?;
++        self.radio(c, false, 94., right, false)?;
++        self.card(right + 9., 12., 101., 112.)?;
++        self.rect(right + 21., 24., 34., 34., 17., self.g.control_fill())?;
++        self.icon(COLOR, right + 38., 41., false, 1.)?;
++        self.icon(MORE, w - 30., 41., false, 0.65)?;
++        self.text(
++            self.tr("外观", "Appearance"),
++            right + 21.,
++            82.,
++            82.,
++            13.,
++            true,
++            1.,
++        )?;
++        self.text(
++            self.tr("颜色设置", "Colors"),
++            right + 21.,
++            103.,
++            82.,
++            12.,
++            false,
++            0.73,
++        )?;
++        self.hit(right + 9., 12., 101., 112., C::System("ms-settings:colors"));
++        if self.h < 179. {
++            return Ok(None);
++        }
++        self.card(12., 133., w - 24., 46.)?;
++        self.icon(SUN, 40., 156., false, 1.)?;
++        self.text(
++            self.tr("显示器亮度", "Display brightness"),
++            65.,
++            156.,
++            w - 115.,
++            14.,
++            true,
++            1.,
++        )?;
++        self.icon(MORE, w - 33., 156., false, 0.7)?;
++        self.hit(12., 133., w - 24., 46., C::Go(Page::Display));
++        if self.h < 254. {
++            return Ok(None);
++        }
++        self.card(12., 188., w - 24., 66.)?;
++        self.text(self.tr("声音", "Sound"), 26., 206., 100., 14., true, 1.)?;
++        self.text(
++            self.tr("输出设备", "Output"),
++            w - 103.,
++            206.,
++            62.,
++            12.,
++            false,
++            0.78,
++        )?;
++        self.icon(MORE, w - 33., 206., false, 0.7)?;
++        self.hit(12., 188., w - 24., 32., C::Go(Page::Sound));
++        if look.status.volume.is_none() {
++            self.text(
++                self.tr("音量不可用", "Volume unavailable"),
++                27.,
++                234.,
++                w - 54.,
++                12.,
++                false,
++                0.75,
++            )?
++        }
++        if self.h >= 331. {
++            self.card(12., 263., w - 24., 62.)?;
++            if let Some(art) = look.track.as_ref().and_then(|t| t.artwork.as_ref()) {
++                let side = self.px(40.);
++                if let Ok(brush) = self.gfx.icon_brush(art, side as u32) {
++                    add_visual(
++                        &self.gfx.compositor,
++                        self.layers,
++                        &brush.cast()?,
++                        self.px(24.),
++                        self.px(274.),
++                        side,
++                        side,
++                    )?;
++                }
++            } else {
++                self.rect(24., 274., 40., 40., 10., self.g.control_fill())?;
++                self.icon(NOTE, 44., 294., false, 0.85)?;
++            }
++            if let Some(t) = &look.track {
++                self.text(&t.title, 75., 285., w - 205., 13., true, 1.)?;
++                self.text(&t.artist, 75., 304., w - 205., 12., false, 0.74)?;
++                for (i, (control, symbol, enabled)) in [
++                    (Control::Previous, PREV, t.previous),
++                    (
++                        Control::PlayPause,
++                        if t.playing { PAUSE } else { PLAY },
++                        t.toggle,
++                    ),
++                    (Control::Next, NEXT, t.next),
++                ]
++                .into_iter()
++                .enumerate()
++                {
++                    let x = w - 107. + i as f32 * 35.;
++                    self.icon(symbol, x, 294., false, if enabled { 1. } else { 0.32 })?;
++                    if enabled {
++                        self.hits.push(self.g.hit(
++                            self.px(x - 17.),
++                            self.px(273.),
++                            self.px(34.),
++                            self.px(42.),
++                            IslandAction::Media(control),
++                        ))
++                    }
++                }
++            } else {
++                self.text(
++                    self.tr("未在播放", "Not playing"),
++                    76.,
++                    294.,
++                    w - 110.,
++                    13.,
++                    true,
++                    0.74,
++                )?;
++            }
++        }
++        if self.h >= 355. {
++            self.text(self.message(c), 20., 342., w - 135., 12., false, 0.83)?;
++            self.text(
++                self.tr("系统设置…", "Settings…"),
++                w - 99.,
++                342.,
++                85.,
++                12.,
++                true,
++                0.82,
++            )?;
++            self.hit(w - 113., 329., 101., 27., C::System("ms-settings:"));
++        }
++        Ok(Some(234.))
++    }
++    fn message(&self, c: &Center) -> &'static str {
++        if c.writing() {
++            return self.tr("正在应用…", "Applying…");
++        }
++        if c.busy() {
++            return self.tr("正在读取…", "Checking…");
++        }
++        match c.fault {
++            Some(Fault::Location) => self.tr("需要位置权限", "Allow location access"),
++            Some(Fault::Permission) => self.tr("系统未授权", "Access denied"),
++            Some(Fault::Changed) => self.tr("状态已变化，请刷新", "Changed. Refresh"),
++            Some(Fault::Timeout) => self.tr("超时，请刷新", "Timed out. Refresh"),
++            Some(Fault::Unsupported) => self.tr("请使用系统设置", "Use system settings"),
++            Some(Fault::Unavailable) => self.tr("暂时不可用", "Unavailable"),
++            Some(Fault::Rejected) => self.tr("操作未完成", "Action failed"),
++            None => "",
++        }
++    }
++    fn detail(&mut self, c: &Center) -> Result<usize> {
++        let (w, h) = (self.w, self.h);
++        let (title, settings) = match c.page {
++            Page::Wifi => ("Wi-Fi", "ms-settings:network-wifi"),
++            Page::Bluetooth => (self.tr("蓝牙", "Bluetooth"), "ms-settings:bluetooth"),
++            Page::Nearby => (
++                self.tr("附近的设备", "Nearby devices"),
++                "ms-settings:bluetooth",
++            ),
++            Page::Sound => (self.tr("声音输出", "Sound output"), "ms-settings:sound"),
++            Page::Display => (
++                self.tr("显示器亮度", "Display brightness"),
++                "ms-settings:display",
++            ),
++            _ => return Ok(1),
++        };
++        self.icon(BACK, 29., 29., false, 1.)?;
++        self.hit(9., 9., 40., 40., C::Go(c.page.parent()));
++        self.text(title, 52., 29., w - 157., 16., true, 1.)?;
++        let radio = matches!(c.page, Page::Wifi | Page::Bluetooth);
++        let wifi = c.page == Page::Wifi;
++        let enabled = if wifi {
++            c.state.wifi
++        } else {
++            c.state.bluetooth
++        };
++        let x = if radio { w - 80. } else { w - 32. };
++        self.icon(REFRESH, x, 29., false, if c.busy() { 0.3 } else { 0.9 })?;
++        self.hit(x - 18., 10., 36., 38., C::Refresh);
++        if radio {
++            let on = enabled == Some(true);
++            if enabled.is_some() {
++                self.rect(
++                    w - 55.,
++                    17.,
++                    40.,
++                    24.,
++                    12.,
++                    if on { blue() } else { self.g.control_fill() },
++                )?;
++                self.rect(
++                    w - if on { 37. } else { 53. },
++                    19.,
++                    20.,
++                    20.,
++                    10.,
++                    rgba(255, 255, 255, 255),
++                )?;
++            } else {
++                self.icon(MORE, w - 34., 29., false, 0.65)?;
++            }
++            self.hit(w - 59., 9., 49., 40., C::Toggle(wifi));
++        }
++        if h < 145. {
++            return Ok(1);
++        }
++        let footer = h - 23.;
++        let line = h - 60.;
++        let location = c.fault == Some(Fault::Location);
++        let system = if location {
++            self.tr("位置权限设置…", "Location privacy…")
++        } else {
++            self.tr("系统设置…", "Settings…")
++        };
++        self.text(system, 21., footer, w - 114., 13., true, 0.9)?;
++        self.hit(
++            11.,
++            footer - 18.,
++            w - 105.,
++            36.,
++            C::System(if location {
++                "ms-settings:privacy-location"
++            } else {
++                settings
++            }),
++        );
++        let capacity = (((line - 67.) / 38.).floor() as usize).clamp(1, 6);
++        if c.row_count() > capacity {
++            for (prev, x) in [(true, w - 73.), (false, w - 33.)] {
++                let active = if prev {
++                    c.offset > 0
++                } else {
++                    c.offset + capacity < c.row_count()
++                };
++                self.icon(
++                    if prev { BACK } else { MORE },
++                    x,
++                    footer,
++                    false,
++                    if active { 1. } else { 0.3 },
++                )?;
++                if active {
++                    self.hit(
++                        x - 18.,
++                        footer - 18.,
++                        36.,
++                        36.,
++                        if prev { C::Previous } else { C::Next },
++                    );
++                }
++            }
++        }
++        let mut message = self.message(c);
++        if message.is_empty() {
++            message = match c.page {
++                Page::Wifi if c.state.networks.iter().any(|n| n.connected) => self.tr(
++                    "点按已连接的网络即可断开",
++                    "Click the active network to disconnect",
++                ),
++                Page::Nearby => self.tr("选择设备后由 Windows 配对", "Choose a device to pair"),
++                Page::Bluetooth => self.tr("我的设备", "My devices"),
++                Page::Sound => self.tr("选择默认输出设备", "Choose the default output"),
++                _ => "",
++            }
++        }
++        self.text(
++            message,
++            21.,
++            line,
++            if c.page == Page::Bluetooth {
++                w - 160.
++            } else {
++                w - 39.
++            },
++            12.,
++            false,
++            0.78,
++        )?;
++        if c.page == Page::Bluetooth && enabled != Some(false) {
++            self.text(
++                self.tr("添加设备  ›", "Add device  ›"),
++                w - 115.,
++                line,
++                104.,
++                13.,
++                true,
++                1.,
++            )?;
++            self.hit(w - 123., line - 15., 111., 30., C::Go(Page::Nearby));
++        }
++        if c.page == Page::Display {
++            if let Some(level) = c.state.brightness {
++                let y = (line + 50.) / 2.;
++                self.card(12., y - 49., w - 24., 98.)?;
++                self.icon(SUN, 40., y - 19., false, 1.)?;
++                self.text(
++                    &format!("{}%", level.percent),
++                    59.,
++                    y - 19.,
++                    80.,
++                    16.,
++                    true,
++                    1.,
++                )?;
++                for (x, label, step) in [(w - 93., "−", -5), (w - 50., "+", 5)] {
++                    self.text(label, x, y - 19., 30., 19., true, 1.)?;
++                    self.hit(x - 10., y - 37., 36., 36., C::Level(step));
++                }
++                let fill = (w - 60.) * f32::from(level.percent) / 100.;
++                self.rect(30., y + 13., w - 60., 12., 6., self.g.control_fill())?;
++                self.rect(30., y + 13., fill, 12., 6., blue())?;
++                self.rect(19. + fill, y + 8., 22., 22., 11., rgba(255, 255, 255, 255))?;
++                self.hit(19., y + 2., w - 38., 36., C::LevelAt);
++            } else if !c.busy() {
++                self.text(
++                    self.tr(
++                        "此显示器无法通过 DDC/CI 调节",
++                        "DDC/CI brightness unavailable",
++                    ),
++                    28.,
++                    line / 2. + 20.,
++                    w - 56.,
++                    14.,
++                    true,
++                    0.84,
++                )?;
++            }
++            return Ok(1);
++        }
++        if c.row_count() == 0 {
++            if !c.busy() {
++                let empty = if radio && enabled == Some(false) {
++                    self.tr("开关已关闭", "Turn on to view devices")
++                } else if location {
++                    self.tr(
++                        "允许 Windows 访问位置后可查看网络",
++                        "Enable location access to list networks",
++                    )
++                } else if c.fault.is_some() {
++                    self.tr("请刷新或打开系统设置", "Refresh or open Settings")
++                } else if wifi {
++                    self.tr("没有可用网络，点按刷新扫描", "No networks. Refresh to scan")
++                } else {
++                    self.tr("未找到设备", "No devices found")
++                };
++                self.text(empty, 25., line / 2. + 20., w - 50., 13., true, 0.84)?;
++            }
++            return Ok(capacity);
++        }
++        let count = capacity.min(c.row_count().saturating_sub(c.offset));
++        self.card(12., 55., w - 24., 38. * count as f32 + 4.)?;
++        for j in 0..count {
++            let i = c.offset + j;
++            let y = 76. + 38. * j as f32;
++            let (name, selected, info, cmd) = match c.page {
++                Page::Wifi => {
++                    let n = &c.state.networks[i];
++                    let label = if n.connected {
++                        self.tr("已连接", "Connected")
++                    } else if n.can_join() {
++                        self.tr("已保存", "Saved")
++                    } else {
++                        self.tr("系统连接", "Windows")
++                    };
++                    if n.secured {
++                        self.icon(LOCK, w - 116., y, false, 0.64)?;
++                    }
++                    let b = self.gfx.wifi_brush(
++                        (n.signal / 25 + 1).min(4),
++                        true,
++                        self.g.scale,
++                        self.g.ink(),
++                    )?;
++                    add_visual(
++                        &self.gfx.compositor,
++                        self.layers,
++                        &b.brush.cast()?,
++                        self.px(34.) - b.width / 2.,
++                        self.px(y) - b.height / 2.,
++                        b.width,
++                        b.height,
++                    )?;
++                    (
++                        n.ssid.as_str(),
++                        n.connected,
++                        label.to_owned(),
++                        C::Network(i),
++                    )
++                }
++                Page::Bluetooth | Page::Nearby => {
++                    let p = &c.state.peers[i];
++                    self.icon(glyph::BLUETOOTH, 34., y, false, 0.86)?;
++                    let status = if c.page == Page::Nearby {
++                        self.tr("配对", "Pair").to_owned()
++                    } else if p.connected == Some(true) {
++                        p.battery.map_or_else(
++                            || self.tr("已连接", "Connected").to_owned(),
++                            |v| format!("{}%", v),
++                        )
++                    } else {
++                        self.tr("已配对", "Paired").to_owned()
++                    };
++                    (
++                        p.name.as_str(),
++                        p.connected == Some(true),
++                        status,
++                        C::Device(i),
++                    )
++                }
++                Page::Sound => {
++                    let d = &c.state.outputs[i];
++                    self.icon(glyph::VOLUME[3], 34., y, false, 0.85)?;
++                    (d.name.as_str(), d.default, String::new(), C::Output(i))
++                }
++                _ => unreachable!(),
++            };
++            if selected {
++                self.rect(15., y - 18., w - 30., 36., 12., rgba(0, 125, 255, 46))?;
++            }
++            self.text(
++                name,
++                52.,
++                y,
++                w - if wifi {
++                    183.
++                } else if info.is_empty() {
++                    109.
++                } else {
++                    159.
++                },
++                13.,
++                selected,
++                1.,
++            )?;
++            self.text(&info, w - 102., y, 61., 11., false, 0.77)?;
++            if selected {
++                self.icon(CHECK, w - 31., y, false, 1.)?;
++            } else if matches!(c.page, Page::Bluetooth | Page::Nearby) {
++                self.icon(MORE, w - 31., y, false, 0.6)?;
++            }
++            self.hit(14., y - 19., w - 28., 38., cmd);
++        }
++        Ok(capacity)
++    }
++}
++
++impl MenuBar {
++    pub(in crate::menubar) fn draw_center(
++        &mut self,
++        gfx: &Gfx,
++        layers: &VisualCollection,
++        g: IslandGeometry,
++        look: &Look,
++    ) -> Result<()> {
++        let mut canvas = Canvas {
++            gfx,
++            layers,
++            g,
++            w: g.width / g.scale,
++            h: look.panel_height(),
++            zh: matches!(look.language, Language::Zh | Language::ZhTw),
++            hits: Vec::new(),
++        };
++        let volume = if self.center.page == Page::Home {
++            canvas.home(&self.center, look)?
++        } else {
++            self.center.capacity = canvas.detail(&self.center)?;
++            None
++        };
++        self.island_hits.extend(canvas.hits);
++        if let Some(y) = volume {
++            self.draw_volume_control(gfx, layers, g, Some(y))?;
++        }
++        if let Some(i) = self.center.focus
++            && let Some(hit) = self
++                .island_hits
++                .iter()
++                .filter(|hit| hit.bounds.1 >= g.scale * super::super::HEIGHT)
++                .nth(i)
++        {
++            let (l, t, r, b) = hit.bounds;
++            add_rounded_box(
++                &gfx.compositor,
++                layers,
++                l - g.left,
++                t - g.top,
++                r - l,
++                b - t,
++                g.px(10.),
++                rgba(0, 122, 255, 23),
++                Some(blue()),
++            )?;
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn labels_are_single_line_and_bounded() {
++        assert_eq!(clean("A\0\nB\u{202e}C"), "ABC");
++        assert_eq!(clean(&"测".repeat(400)).chars().count(), 192);
++    }
++}
+diff --git a/apps/dock/src/menubar/center/service.rs b/apps/dock/src/menubar/center/service.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad77ab892034b5de5607fbeeb194b594c09be4d6
+--- /dev/null
++++ b/apps/dock/src/menubar/center/service.rs
+@@ -0,0 +1,327 @@
++//! Bounded background operations. Snapshots contain public device state only.
++//! Never read Wi-Fi keys or persist network or Bluetooth identifiers.
++use super::{Page, wlan};
++use muelle_shell::audio_devices;
++use std::{sync::mpsc, time::Duration};
++use windows::{
++    Devices::{
++        Enumeration::{DeviceInformation, DeviceInformationKind, DevicePairingResultStatus},
++        Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
++    },
++    Foundation::TypedEventHandler,
++    Win32::{
++        Devices::Display::*,
++        Foundation::POINT,
++        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
++    },
++    core::{HSTRING, Result as WinResult},
++};
++use windows_collections::IIterable;
++use windows_future::IAsyncOperation;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Fault {
++    Location,
++    Unavailable,
++    Changed,
++    Rejected,
++    Timeout,
++    Unsupported,
++    Permission,
++}
++pub(super) type Outcome<T> = Result<T, Fault>;
++#[derive(Clone, Debug)]
++pub(super) struct Peer {
++    pub container: String,
++    pub name: String,
++    pub connected: Option<bool>,
++    pub battery: Option<u8>,
++    pub id: String,
++}
++#[derive(Default)]
++pub(super) struct Snapshot {
++    pub wifi: Option<bool>,
++    pub bluetooth: Option<bool>,
++    pub networks: Vec<wlan::Network>,
++    pub peers: Vec<Peer>,
++    pub outputs: Vec<audio_devices::Device>,
++    pub brightness: Option<Level>,
++}
++pub(super) enum Job {
++    Read,
++    Scan,
++    Network(wlan::Network),
++    Output(String),
++    Pair(String),
++    Radio(bool, bool, IAsyncOperation<RadioAccessStatus>),
++    Brightness(Level, u8),
++}
++impl Job {
++    pub fn writes(&self) -> bool {
++        !matches!(self, Self::Read | Self::Scan)
++    }
++}
++fn kind(wifi: bool) -> RadioKind {
++    if wifi {
++        RadioKind::WiFi
++    } else {
++        RadioKind::Bluetooth
++    }
++}
++
++// Use one OS snapshot for the two radio controls. Never choose a random
++// adapter if the user has more than one of a kind.
++fn radios() -> WinResult<Vec<Radio>> {
++    Ok(Radio::GetRadiosAsync()?.join()?.into_iter().collect())
++}
++fn single(list: &[Radio], wifi: bool) -> Option<&Radio> {
++    let mut matching = list.iter().filter(|r| r.Kind() == Ok(kind(wifi)));
++    let first = matching.next();
++    if matching.next().is_none() {
++        first
++    } else {
++        None
++    }
++}
++fn is_on(list: &[Radio], wifi: bool) -> Option<bool> {
++    match single(list, wifi)?.State().ok()? {
++        RadioState::On => Some(true),
++        RadioState::Off => Some(false),
++        _ => None,
++    }
++}
++fn set_radio(wifi: bool, enabled: bool, access: IAsyncOperation<RadioAccessStatus>) -> Outcome<()> {
++    if !matches!(access.join(), Ok(RadioAccessStatus::Allowed)) {
++        return Err(Fault::Permission);
++    }
++    let list = radios().map_err(|_| Fault::Unavailable)?;
++    let radio = single(&list, wifi).ok_or(Fault::Unsupported)?;
++    let desired = if enabled {
++        RadioState::On
++    } else {
++        RadioState::Off
++    };
++    if radio.State() == Ok(desired) {
++        return Ok(());
++    }
++    let (tx, rx) = mpsc::sync_channel(1);
++    let token = radio
++        .StateChanged(&TypedEventHandler::new(move |_, _| {
++            let _ = tx.try_send(());
++            Ok(())
++        }))
++        .map_err(|_| Fault::Unavailable)?;
++    let status = radio.SetStateAsync(desired).and_then(|op| op.join());
++    if status == Ok(RadioAccessStatus::Allowed) && radio.State() != Ok(desired) {
++        let _ = rx.recv_timeout(Duration::from_secs(4));
++    }
++    let _ = radio.RemoveStateChanged(token);
++    if status != Ok(RadioAccessStatus::Allowed) {
++        return Err(Fault::Permission);
++    }
++    if radio.State() != Ok(desired) {
++        return Err(Fault::Rejected);
++    }
++    Ok(())
++}
++
++fn devices(nearby: bool) -> WinResult<Vec<Peer>> {
++    use crate::accessories::worker::{
++        AEP, AEP_CONTAINER, BATTERY, CONNECTED, battery_percent, container, property,
++    };
++    let query = if nearby {
++        AEP.replace("Boolean#True", "Boolean#False")
++    } else {
++        AEP.to_owned()
++    };
++    let props: IIterable<HSTRING> =
++        vec![CONNECTED.into(), AEP_CONTAINER.into(), BATTERY.into()].into();
++    let list = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
++        &HSTRING::from(query),
++        &props,
++        DeviceInformationKind::AssociationEndpoint,
++    )?
++    .join()?;
++    let mut by_id = std::collections::BTreeMap::<String, Peer>::new();
++    for info in list {
++        let Ok(name) = info.Name() else { continue };
++        let name = name.to_string_lossy();
++        if name.trim().is_empty() {
++            continue;
++        }
++        let Ok(id) = info.Id() else { continue };
++        let id = id.to_string_lossy();
++        let key = container(&info, AEP_CONTAINER).unwrap_or_else(|| id.clone());
++        let connected = property(&info, CONNECTED).and_then(|p| p.GetBoolean().ok());
++        let battery = battery_percent(&info);
++        if let Some(existing) = by_id.get_mut(&key) {
++            existing.battery = existing.battery.or(battery);
++            if connected == Some(true) {
++                existing.connected = connected
++            }
++        } else {
++            by_id.insert(
++                key.clone(),
++                Peer {
++                    container: key,
++                    name,
++                    id,
++                    connected,
++                    battery,
++                },
++            );
++        }
++    }
++    let mut rows: Vec<_> = by_id.into_values().collect();
++    rows.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
++    Ok(rows)
++}
++fn pair(id: &str) -> WinResult<DevicePairingResultStatus> {
++    let props: IIterable<HSTRING> = Vec::<HSTRING>::new().into();
++    let info = DeviceInformation::CreateFromIdAsyncWithKindAndAdditionalProperties(
++        &HSTRING::from(id),
++        &props,
++        DeviceInformationKind::AssociationEndpoint,
++    )?
++    .join()?;
++    info.Pairing()?.PairAsync()?.join()?.Status()
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Level {
++    pub percent: u8,
++    monitor: isize,
++}
++#[cfg(test)]
++pub(super) fn sample_level() -> Level {
++    Level {
++        percent: 63,
++        monitor: 0,
++    }
++}
++struct Physical(PHYSICAL_MONITOR);
++impl Drop for Physical {
++    fn drop(&mut self) {
++        // SAFETY: This handle was returned for this physical monitor.
++        unsafe {
++            let _ = DestroyPhysicalMonitor(self.0.hPhysicalMonitor);
++        }
++    }
++}
++fn scaled(min: u32, max: u32, percent: u8) -> u32 {
++    min + (u64::from(max.saturating_sub(min)) * u64::from(percent.min(100)) / 100) as u32
++}
++fn brightness(point: POINT, change: Option<(Level, u8)>) -> Outcome<Level> {
++    // SAFETY: Query the monitor at the invoking bar. All writes are explicit,
++    // bounded to its own reported range and never target a clone group.
++    unsafe {
++        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
++        if monitor.0.is_null() || change.is_some_and(|(old, _)| old.monitor != monitor.0 as isize) {
++            return Err(Fault::Changed);
++        }
++        let mut count = 0;
++        GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count)
++            .map_err(|_| Fault::Unsupported)?;
++        if count != 1 {
++            return Err(Fault::Unsupported);
++        }
++        let mut physical = [PHYSICAL_MONITOR::default()];
++        GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).map_err(|_| Fault::Unsupported)?;
++        let guard = Physical(physical[0]);
++        let handle = guard.0.hPhysicalMonitor;
++        let (mut caps, mut temp) = (0, 0);
++        if GetMonitorCapabilities(handle, &mut caps, &mut temp) == 0
++            || caps & MC_CAPS_BRIGHTNESS == 0
++        {
++            return Err(Fault::Unsupported);
++        }
++        let read = || {
++            let (mut min, mut value, mut max) = (0, 0, 0);
++            if GetMonitorBrightness(handle, &mut min, &mut value, &mut max) == 0
++                || max <= min
++                || !(min..=max).contains(&value)
++            {
++                return Err(Fault::Unsupported);
++            }
++            Ok((min, value, max))
++        };
++        let (min, value, max) = read()?;
++        let value = if let Some((_, v)) = change {
++            if SetMonitorBrightness(handle, scaled(min, max, v)) == 0 {
++                return Err(Fault::Rejected);
++            }
++            read()?.1
++        } else {
++            value
++        };
++        Ok(Level {
++            percent: ((u64::from(value.saturating_sub(min)) * 100 / u64::from(max - min)).min(100))
++                as u8,
++            monitor: monitor.0 as isize,
++        })
++    }
++}
++
++pub(super) fn run(page: Page, job: Job, point: POINT) -> (Snapshot, Option<Fault>) {
++    let mut state = Snapshot::default();
++    let scan = matches!(job, Job::Scan);
++    let mut light = None;
++    let result = match job {
++        Job::Read | Job::Scan => Ok(()),
++        Job::Network(n) => wlan::change(&n),
++        Job::Radio(wifi, enabled, access) => set_radio(wifi, enabled, access),
++        Job::Pair(id) => match pair(&id) {
++            Ok(DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired) => {
++                Ok(())
++            }
++            _ => Err(Fault::Rejected),
++        },
++        Job::Output(id) => {
++            if !audio_devices::devices(audio_devices::Flow::Output)
++                .iter()
++                .any(|d| d.id == id)
++            {
++                Err(Fault::Changed)
++            } else {
++                audio_devices::set_default(&id).map_err(|_| Fault::Rejected)
++            }
++        }
++        Job::Brightness(prev, value) => {
++            light = Some((prev, value));
++            Ok(())
++        }
++    };
++    let read = (|| -> Outcome<()> {
++        if matches!(
++            page,
++            Page::Home | Page::Wifi | Page::Bluetooth | Page::Nearby
++        ) && let Ok(list) = radios()
++        {
++            state.wifi = is_on(&list, true);
++            state.bluetooth = is_on(&list, false);
++        }
++        match page {
++            Page::Wifi if state.wifi != Some(false) => state.networks = wlan::list(scan)?,
++            Page::Bluetooth | Page::Nearby if state.bluetooth != Some(false) => {
++                state.peers = devices(page == Page::Nearby).map_err(|_| Fault::Unavailable)?
++            }
++            Page::Sound => state.outputs = audio_devices::devices(audio_devices::Flow::Output),
++            Page::Display => state.brightness = Some(brightness(point, light)?),
++            _ => {}
++        }
++        Ok(())
++    })();
++    (state, result.and(read).err())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn brightness_never_exceeds_reported_range() {
++        assert_eq!(scaled(20, 120, 0), 20);
++        assert_eq!(scaled(20, 120, 50), 70);
++        assert_eq!(scaled(20, 120, 255), 120);
++        assert_eq!(scaled(0, u32::MAX, 100), u32::MAX);
++    }
++}
+diff --git a/apps/dock/src/menubar/center/wlan.rs b/apps/dock/src/menubar/center/wlan.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..979724d0a86d1c16c238b87502afd0c17c5d9d06
+--- /dev/null
++++ b/apps/dock/src/menubar/center/wlan.rs
+@@ -0,0 +1,347 @@
++//! Native WLAN. Read cached networks on entry; active scans are explicit.
++//! Based on crafter-station/Muelle #141. Bind actions to the interface and
++//! raw SSID the user saw; never merge a secured network with an open namesake.
++use super::service::Fault;
++use std::{
++    collections::HashMap,
++    sync::{
++        Mutex, OnceLock,
++        atomic::{AtomicUsize, Ordering},
++        mpsc::{self, Receiver, SyncSender},
++    },
++    time::{Duration, Instant},
++};
++use windows::{
++    Win32::{
++        Foundation::{ERROR_ACCESS_DENIED, HANDLE},
++        NetworkManagement::WiFi::*,
++    },
++    core::{GUID, HSTRING, PCWSTR},
++};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct Network {
++    pub ssid: String,
++    pub signal: u8,
++    pub secured: bool,
++    pub connected: bool,
++    pub profile: String,
++    pub interface: GUID,
++    raw: Vec<u8>,
++    auth: DOT11_AUTH_ALGORITHM,
++    cipher: DOT11_CIPHER_ALGORITHM,
++    available: bool,
++}
++
++fn code(err: u32) -> Fault {
++    if err == ERROR_ACCESS_DENIED.0 {
++        Fault::Location
++    } else {
++        Fault::Unavailable
++    }
++}
++
++type Event = (GUID, u32);
++static OBSERVERS: OnceLock<Mutex<HashMap<usize, SyncSender<Event>>>> = OnceLock::new();
++static SEQ: AtomicUsize = AtomicUsize::new(1);
++
++// The context is a token, never a pointer to a caller's stack. A late callback
++// can only reach its own queue. No Shell, WLAN, COM or UI calls under this lock.
++unsafe extern "system" fn notified(ptr: *mut L2_NOTIFICATION_DATA, ctx: *mut core::ffi::c_void) {
++    // SAFETY: The WLAN service owns and supplies this record for this call.
++    let Some(data) = (unsafe { ptr.as_ref() }) else {
++        return;
++    };
++    if data.NotificationSource == WLAN_NOTIFICATION_SOURCE_ACM
++        && let Some(map) = OBSERVERS.get()
++        && let Ok(guard) = map.lock()
++        && let Some(tx) = guard.get(&(ctx as usize))
++    {
++        let _ = tx.try_send((data.InterfaceGuid, data.NotificationCode));
++    }
++}
++struct Client(HANDLE, usize, Receiver<Event>);
++impl Drop for Client {
++    fn drop(&mut self) {
++        if let Some(m) = OBSERVERS.get()
++            && let Ok(mut g) = m.lock()
++        {
++            g.remove(&self.1);
++        }
++        // SAFETY: This worker is the sole owner of the session.
++        unsafe {
++            WlanCloseHandle(self.0, None);
++        }
++    }
++}
++impl Client {
++    fn open(events: bool) -> Result<Self, Fault> {
++        let mut version = 0;
++        let mut handle = HANDLE::default();
++        // SAFETY: Writable outputs for the handle and negotiated version.
++        let rc = unsafe { WlanOpenHandle(2, None, &mut version, &mut handle) };
++        if rc != 0 {
++            return Err(code(rc));
++        }
++        let token = SEQ.fetch_add(1, Ordering::Relaxed);
++        let (tx, rx) = mpsc::sync_channel(32);
++        let c = Self(handle, token, rx);
++        if events {
++            OBSERVERS
++                .get_or_init(Mutex::default)
++                .lock()
++                .map_err(|_| Fault::Unavailable)?
++                .insert(token, tx);
++            // SAFETY: Only ACM events. The token is opaque and never dereferenced.
++            let rc = unsafe {
++                WlanRegisterNotification(
++                    handle,
++                    WLAN_NOTIFICATION_SOURCE_ACM,
++                    false,
++                    Some(notified),
++                    Some(token as *const _),
++                    None,
++                    None,
++                )
++            };
++            if rc != 0 {
++                return Err(code(rc));
++            }
++        }
++        Ok(c)
++    }
++    fn interfaces(&self) -> Vec<GUID> {
++        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
++        // SAFETY: A live handle; Windows allocates the list, freed below.
++        if unsafe { WlanEnumInterfaces(self.0, None, &mut list) } != 0 || list.is_null() {
++            return Vec::new();
++        }
++        // SAFETY: Windows fills `dwNumberOfItems` entries after the header.
++        let guids = unsafe {
++            let count = (*list).dwNumberOfItems as usize;
++            let first = (&raw const (*list).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
++            std::slice::from_raw_parts(first, count)
++                .iter()
++                .map(|info| info.InterfaceGuid)
++                .collect()
++        };
++        // SAFETY: Allocated by WlanEnumInterfaces above.
++        unsafe { WlanFreeMemory(list.cast()) };
++        guids
++    }
++
++    fn networks(&self, interface: GUID) -> Result<Vec<Network>, u32> {
++        let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
++        // SAFETY: A live handle and an interface it listed; Windows allocates
++        // the list, freed below.
++        let status = unsafe {
++            WlanGetAvailableNetworkList(self.0, &raw const interface, 0, None, &mut list)
++        };
++        if status != 0 || list.is_null() {
++            return Err(status);
++        }
++        // SAFETY: Windows fills `dwNumberOfItems` entries after the header.
++        let networks = unsafe {
++            let count = (*list).dwNumberOfItems as usize;
++            let first = (&raw const (*list).Network).cast::<WLAN_AVAILABLE_NETWORK>();
++            std::slice::from_raw_parts(first, count)
++                .iter()
++                .map(|entry| network(entry, interface))
++                .collect()
++        };
++        // SAFETY: Allocated by WlanGetAvailableNetworkList above.
++        unsafe { WlanFreeMemory(list.cast()) };
++        Ok(networks)
++    }
++
++    fn wait_for(
++        &self,
++        iface: GUID,
++        codes: &[WLAN_NOTIFICATION_ACM],
++        until: Instant,
++    ) -> Result<u32, Fault> {
++        while Instant::now() < until {
++            let (id, ev) = self
++                .2
++                .recv_timeout(until.saturating_duration_since(Instant::now()))
++                .map_err(|_| Fault::Timeout)?;
++            if id == iface && codes.iter().any(|c| c.0 as u32 == ev) {
++                return Ok(ev);
++            }
++        }
++        Err(Fault::Timeout)
++    }
++}
++#[cfg(test)]
++pub(super) fn fixture(connected: bool) -> Network {
++    let mut n = network(&WLAN_AVAILABLE_NETWORK::default(), GUID::zeroed());
++    n.connected = connected;
++    n.ssid = "网络 · Wireless".into();
++    n.secured = true;
++    n.signal = 98;
++    n
++}
++fn network(entry: &WLAN_AVAILABLE_NETWORK, interface: GUID) -> Network {
++    let profile_len = entry
++        .strProfileName
++        .iter()
++        .position(|&unit| unit == 0)
++        .unwrap_or(entry.strProfileName.len());
++    Network {
++        interface,
++        auth: entry.dot11DefaultAuthAlgorithm,
++        cipher: entry.dot11DefaultCipherAlgorithm,
++        raw: entry.dot11Ssid.ucSSID[..(entry.dot11Ssid.uSSIDLength as usize).min(32)].to_vec(),
++        available: entry.bNetworkConnectable.as_bool(),
++        ssid: ssid(&entry.dot11Ssid),
++        signal: entry.wlanSignalQuality.min(100) as u8,
++        secured: entry.bSecurityEnabled.as_bool(),
++        connected: entry.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
++        profile: if entry.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 {
++            String::from_utf16_lossy(&entry.strProfileName[..profile_len])
++        } else {
++            String::new()
++        },
++    }
++}
++
++fn ssid(ssid: &DOT11_SSID) -> String {
++    let len = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
++    String::from_utf8_lossy(&ssid.ucSSID[..len]).into_owned()
++}
++
++pub(super) fn list(scan: bool) -> Result<Vec<Network>, Fault> {
++    let c = Client::open(scan)?;
++    let adapters = c.interfaces();
++    if adapters.is_empty() {
++        return Err(Fault::Unavailable);
++    }
++    let mut all = vec![];
++    for iface in adapters {
++        if scan {
++            // SAFETY: A live adapter. A broadcast scan, no active SSID probe.
++            let rc = unsafe { WlanScan(c.0, &iface, None, None, None) };
++            if rc != 0 {
++                return Err(code(rc));
++            }
++            let ev = c.wait_for(
++                iface,
++                &[
++                    wlan_notification_acm_scan_complete,
++                    wlan_notification_acm_scan_fail,
++                ],
++                Instant::now() + Duration::from_secs(6),
++            )?;
++            if ev == wlan_notification_acm_scan_fail.0 as u32 {
++                return Err(Fault::Unavailable);
++            }
++        }
++        all.extend(
++            c.networks(iface)
++                .map_err(code)?
++                .into_iter()
++                .filter(|n| !n.raw.is_empty()),
++        );
++    }
++    all.sort_by(|a, b| {
++        b.connected
++            .cmp(&a.connected)
++            .then(b.signal.cmp(&a.signal))
++            .then(a.ssid.cmp(&b.ssid))
++    });
++    Ok(all)
++}
++
++impl Network {
++    fn same(&self, b: &Self) -> bool {
++        self.interface == b.interface
++            && self.raw == b.raw
++            && self.secured == b.secured
++            && self.auth == b.auth
++            && self.cipher == b.cipher
++            && self.profile == b.profile
++    }
++    pub fn can_join(&self) -> bool {
++        self.available && !self.profile.is_empty()
++    }
++}
++
++pub(super) fn change(chosen: &Network) -> Result<(), Fault> {
++    let c = Client::open(true)?;
++    let id = chosen.interface;
++    let current = c
++        .networks(id)
++        .map_err(code)?
++        .into_iter()
++        .find(|n| n.same(chosen))
++        .ok_or(Fault::Changed)?;
++    if current.connected != chosen.connected {
++        return Err(Fault::Changed);
++    }
++    let rc = if current.connected {
++        // SAFETY: Revalidated the active connection on this exact interface.
++        unsafe { WlanDisconnect(c.0, &id, None) }
++    } else {
++        if !current.can_join() {
++            return Err(Fault::Changed);
++        }
++        let profile = HSTRING::from(&current.profile);
++        let args = WLAN_CONNECTION_PARAMETERS {
++            wlanConnectionMode: wlan_connection_mode_profile,
++            strProfile: PCWSTR(profile.as_ptr()),
++            dot11BssType: dot11_BSS_type_infrastructure,
++            ..Default::default()
++        };
++        // SAFETY: Only an existing Windows-managed profile, no password/XML.
++        unsafe { WlanConnect(c.0, &id, &args, None) }
++    };
++    if rc != 0 {
++        return Err(Fault::Rejected);
++    }
++    let until = Instant::now() + Duration::from_secs(15);
++    loop {
++        let event = c.wait_for(
++            id,
++            &[
++                wlan_notification_acm_connection_complete,
++                wlan_notification_acm_connection_attempt_fail,
++                wlan_notification_acm_disconnected,
++            ],
++            until,
++        );
++        let now = c.networks(id).map_err(code)?;
++        let connected = now.iter().any(|n| n.same(chosen) && n.connected);
++        if connected != chosen.connected {
++            return Ok(());
++        }
++        let event = event?;
++        if event == wlan_notification_acm_connection_attempt_fail.0 as u32
++            || event == wlan_notification_acm_connection_complete.0 as u32
++        {
++            return Err(Fault::Rejected);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn links_are_not_merged_by_display_name() {
++        let mut n = network(&WLAN_AVAILABLE_NETWORK::default(), GUID::zeroed());
++        n.ssid = "Guest".into();
++        let mut twin = n.clone();
++        twin.secured = true;
++        assert!(!n.same(&twin));
++        twin = n.clone();
++        twin.auth.0 = 1;
++        assert!(!n.same(&twin));
++        twin = n.clone();
++        twin.interface = GUID::from_u128(1);
++        assert!(!n.same(&twin));
++        twin = n.clone();
++        twin.raw = vec![0xff];
++        assert!(!n.same(&twin));
++        assert!(!n.can_join());
++    }
++}
+diff --git a/apps/dock/src/menubar/controls.rs b/apps/dock/src/menubar/controls.rs
+index 76823e2eea4fb2153bd90511e5d8d91678e4ed9c..1b1e6e1ad81c25bd4563699f58559f4e6cca810c 100644
+--- a/apps/dock/src/menubar/controls.rs
++++ b/apps/dock/src/menubar/controls.rs
+@@ -212,6 +212,26 @@ impl MenuBar {
+             (point.x - self.bounds.left) as f32,
+             (point.y - self.bounds.top) as f32,
+         );
++        if self.panel == Some(super::Island::Center)
++            && self.center.paged()
++            && self.panel_exit.is_none()
++            && x >= self.panel_span.left
++            && x < self.panel_span.right
++            && y >= self.scale * super::HEIGHT
++            && y <= self.scale * (super::HEIGHT + super::PANEL_GAP + super::center::HEIGHT)
++        {
++            use super::center::Command;
++            self.center_action(
++                gfx,
++                if delta > 0 {
++                    Command::Previous
++                } else {
++                    Command::Next
++                },
++                x,
++            )?;
++            return Ok(true);
++        }
+         if self.scroll_app_volume_at(gfx, x, y, delta)? {
+             return Ok(true);
+         }
+diff --git a/apps/dock/src/menubar/events.rs b/apps/dock/src/menubar/events.rs
+index 979dd517216ff78d8d7eb7ec88b70dc0cbf25001..4895a5dda764b2a275452ed32e649ff7e7e8ff77 100644
+--- a/apps/dock/src/menubar/events.rs
++++ b/apps/dock/src/menubar/events.rs
+@@ -67,7 +67,11 @@ impl MenuBar {
+         if let Some(watch) = &mut self.airplane_watch {
+             watch.arm();
+         }
++        let before = self.status.network;
+         self.update_status();
++        if before != self.status.network {
++            self.center_update();
++        }
+         self.watch_network();
+         let audio_changed = self
+             .audio
+@@ -99,6 +103,9 @@ impl MenuBar {
+             .audio
+             .as_ref()
+             .is_some_and(AudioWatch::take_default_changed);
++        if route_changed {
++            self.center_update();
++        }
+         if route_changed && let Some(meter) = &self.music_meter {
+             meter.rebind();
+         }
+@@ -176,6 +183,7 @@ impl MenuBar {
+         if look.status.bluetooth_on == on {
+             return Ok(());
+         }
++        self.center_update();
+         look.status.bluetooth_on = on;
+         self.apply_look(gfx, look)
+     }
+@@ -295,6 +303,7 @@ impl MenuBar {
+             .map(|hit| hit.action)
+         {
+             match action {
++                IslandAction::Center(cmd) => return self.center_release(gfx, cmd, x),
+                 IslandAction::Notice(button) => {
+                     self.press_notice(button);
+                     return Ok(());
+@@ -477,6 +486,7 @@ impl MenuBar {
+         }
+         // A second click on the speaker closes its panel, as macOS does.
+         let icon_panel_was_open = self.panel.filter(|panel| panel.hangs_from_icon());
++        let open_center = (self.panel == Some(Island::Center)).then(|| self.center.anchor());
+         self.dismiss_island(gfx)?;
+         let hit = self
+             .zones
+@@ -503,7 +513,17 @@ impl MenuBar {
+             Some(Action::AccessoryIndicator) => {}
+             // The dock opens it: it knows the apps that are running.
+             Some(Action::SystemMenu) => {}
+-            Some(Action::QuickSettings) => launcher::open_quick_settings_from(origin),
++            Some(icon @ (Action::QuickSettings | Action::Network | Action::Bluetooth)) => {
++                if open_center != Some(icon) {
++                    use super::center::Page;
++                    let page = match icon {
++                        Action::Bluetooth => Page::Bluetooth,
++                        Action::Network => Page::Wifi,
++                        _ => Page::Home,
++                    };
++                    self.open_center(gfx, page)?;
++                }
++            }
+             Some(Action::Notifications) => launcher::open_notifications_from(origin),
+             Some(Action::Clock) => match &self.clock_target {
+                 // A target that no longer opens (an uninstalled app) falls
+@@ -514,8 +534,6 @@ impl MenuBar {
+             Some(Action::Power) => {
+                 let _ = launcher::open_from("ms-settings:powersleep", origin);
+             }
+-            // Windows' own list of networks, anchored under the clicked icon.
+-            Some(Action::Network) => launcher::open_network_list_from(origin),
+             // Without an output device there is nothing to slide: Windows'
+             // own sound page says why.
+             Some(Action::Sound) if self.status.volume.is_none() => {
+@@ -529,9 +547,6 @@ impl MenuBar {
+             Some(Action::Search) => crate::search_worker::open(),
+             Some(Action::TaskView) => launcher::open_task_view(),
+             Some(Action::Widgets) => launcher::open_widgets(),
+-            Some(Action::Bluetooth) => {
+-                let _ = launcher::open_from("ms-settings:bluetooth", origin);
+-            }
+             Some(Action::SystemMonitor) => {
+                 let _ = launcher::open_from("taskmgr.exe", origin);
+             }
+@@ -1077,7 +1092,14 @@ impl MenuBar {
+             .look
+             .as_ref()
+             .is_some_and(|old| old.screen != look.screen || old.scale != look.scale);
+-        if !matches!(look.panel, Some(Island::Music | Island::Volume)) || moved {
++        if look.panel != Some(Island::Center) {
++            self.center.close(self.hwnd);
++        }
++        if !matches!(
++            look.panel,
++            Some(Island::Music | Island::Volume | Island::Center)
++        ) || moved
++        {
+             self.release_volume(None)?;
+             self.release_library_scroll(gfx, None)?;
+             self.release_library_search(gfx, None)?;
+@@ -1092,7 +1114,7 @@ impl MenuBar {
+         {
+             self.cancel_progress();
+         }
+-        if self.look.as_ref() == Some(&look) {
++        if !std::mem::take(&mut self.center.dirty) && self.look.as_ref() == Some(&look) {
+             self.sync_mirrors(gfx);
+             self.sync_music_meter();
+             return Ok(());
+@@ -1105,6 +1127,7 @@ impl MenuBar {
+         // A crowded bar can have no room even for a compact trigger. Do not
+         // keep a ghost popup that reappears by itself when space returns.
+         if look.panel.is_some() && self.panel_span.width() <= 0.0 {
++            self.center.close(self.hwnd);
+             self.panel = None;
+             look.panel = None;
+             self.build(gfx, &look)?;
+diff --git a/apps/dock/src/menubar/island.rs b/apps/dock/src/menubar/island.rs
+index c908de069bc2ac1608641028703f3bece7dffe4b..54b7817598f48e323ad16d99f2068239e971fc8e 100644
+--- a/apps/dock/src/menubar/island.rs
++++ b/apps/dock/src/menubar/island.rs
+@@ -109,7 +109,7 @@ pub(super) fn available_panel(
+         Island::Usage => usage,
+         Island::Volume => volume,
+         // Drawn only while the shelf is on; otherwise the bar closes it.
+-        Island::Notice | Island::Shelf => true,
++        Island::Notice | Island::Shelf | Island::Center => true,
+     })
+ }
+ 
 diff --git a/apps/dock/src/menubar/island_tests.rs b/apps/dock/src/menubar/island_tests.rs
-index c283bf8e79f7be1a20c4219faab8b9cf26cb11d5..956c40a52b20b49e3db9831ef8a83e3074a3e3b5 100644
+index c283bf8e79f7be1a20c4219faab8b9cf26cb11d5..63c1d29f549eee123dd62fcf9e7aa204a511a036 100644
 --- a/apps/dock/src/menubar/island_tests.rs
 +++ b/apps/dock/src/menubar/island_tests.rs
 @@ -1,5 +1,55 @@
@@ -968,7 +3477,31 @@ index c283bf8e79f7be1a20c4219faab8b9cf26cb11d5..956c40a52b20b49e3db9831ef8a83e30
  #[test]
  #[ignore = "Native Composition objects only; no visible window, player commands or audio capture"]
  fn native_music_levels_update_existing_bars_without_rebuilding() -> Result<()> {
-@@ -2862,6 +2912,12 @@ fn native_menu_bar_repaint_keeps_topmost_tray_popup_above_bar() -> Result<()> {
+@@ -826,14 +876,20 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
+     });
+     for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+         look.widgets.island_style = style;
+-        for scale in [1.0, 1.5, 2.0] {
++        // The full provider list can now overflow even at 100% on a 768px screen.
++        // Keep both the roomy and the constrained cases as the list evolves.
++        for (scale, height) in [(1.0, 2160), (1.0, 768), (1.5, 768), (2.0, 768)] {
++            look.screen.top = -height;
+             look.scale = scale;
+             for light in [false, true] {
+                 look.light = light;
+                 bar.usage_scroll = 0.0;
+                 bar.build(&gfx, &look)?;
+-                assert!(bar.visual_height <= 769, "popup must fit a 768 px display");
+-                if scale == 1.0 {
++                assert!(
++                    bar.visual_height <= height + 1,
++                    "popup must fit a {height}px display"
++                );
++                if height == 2160 {
+                     assert!(bar.usage_viewport.is_none());
+                     continue;
+                 }
+@@ -2862,6 +2918,12 @@ fn native_menu_bar_repaint_keeps_topmost_tray_popup_above_bar() -> Result<()> {
          "setup: tray popup should start above the menu bar"
      );
  
@@ -981,11 +3514,283 @@ index c283bf8e79f7be1a20c4219faab8b9cf26cb11d5..956c40a52b20b49e3db9831ef8a83e30
      // Routine repaint (e.g. hover leave, clock/system monitor tick, tray refresh)
      // must not yank the menu bar back above the open tray popup.
      look.clock = "12:01".to_owned();
+diff --git a/apps/dock/src/menubar/keyboard.rs b/apps/dock/src/menubar/keyboard.rs
+index ef638d809c0e35eac249efe074aa627bce4fbfe3..244c49bbb86ec31ee47b8c75ea2322913e47c09c 100644
+--- a/apps/dock/src/menubar/keyboard.rs
++++ b/apps/dock/src/menubar/keyboard.rs
+@@ -103,7 +103,7 @@ fn space_action(key: u16, repeated: bool, modified: bool) -> bool {
+ 
+ impl MenuBar {
+     fn music_shown(&self) -> bool {
+-        self.panel == Some(Island::Music)
++        matches!(self.panel, Some(Island::Music | Island::Center))
+             && self.visible
+             && (!self.auto_hide || self.revealed)
+             && self.panel_span.width() > 0.0
+@@ -148,6 +148,9 @@ impl MenuBar {
+         {
+             return Ok(());
+         }
++        if self.panel == Some(Island::Center) {
++            return self.center_key(gfx, key, repeated);
++        }
+         if key == 0x1b {
+             if self.library_open && !self.library_search.is_empty() {
+                 self.library_search.clear();
+diff --git a/apps/dock/src/menubar/lifecycle.rs b/apps/dock/src/menubar/lifecycle.rs
+index e280860cd3b129889cd6308a0463189665e492cd..ca521e603fca6d297960d66dddec7a7765945c33 100644
+--- a/apps/dock/src/menubar/lifecycle.rs
++++ b/apps/dock/src/menubar/lifecycle.rs
+@@ -274,6 +274,7 @@ impl MenuBar {
+             bluetooth: primary
+                 .then(|| bluetooth::Monitor::new(hwnd.0 as isize, BLUETOOTH_CHANGED).ok())
+                 .flatten(),
++            center: Default::default(),
+             icon_row_span: Span::default(),
+             held: None,
+             picture: None,
+@@ -397,6 +398,10 @@ impl MenuBar {
+             self.cancel_island_hover();
+             self.cancel_panel_close();
+             self.keyboard = None;
++            if self.panel == Some(Island::Center) {
++                self.center.close(self.hwnd);
++                self.panel = None;
++            }
+             self.cancel_progress();
+             self.release_volume(None)?;
+             self.release_app_volume(None);
+diff --git a/apps/dock/src/menubar/panels.rs b/apps/dock/src/menubar/panels.rs
+index 9160764499165a0d52f313b54b745577ee7696c4..6affbbe00e5d65b3c6c2688b8584846f0fd7bb4d 100644
+--- a/apps/dock/src/menubar/panels.rs
++++ b/apps/dock/src/menubar/panels.rs
+@@ -350,11 +350,12 @@ impl MenuBar {
+         canvas.draw_player_card(gfx, layers, geometry, island_height, track, cover)
+     }
+ 
+-    pub(super) fn draw_volume_capsule(
++    pub(super) fn draw_volume_control(
+         &mut self,
+         gfx: &Gfx,
+         layers: &VisualCollection,
+         geometry: IslandGeometry,
++        row: Option<f32>,
+     ) -> Result<()> {
+         let empty_library = media::LibrarySnapshot::default();
+         let empty_search = muelle_search::textfield::TextField::default();
+@@ -378,7 +379,18 @@ impl MenuBar {
+             player_height: 180.0,
+             chevron_down: false,
+         };
+-        canvas.draw_volume_capsule(gfx, layers, geometry)
++        if let Some(y) = row {
++            canvas.draw_card_volume(
++                gfx,
++                layers,
++                geometry,
++                geometry.px(27.),
++                geometry.width - geometry.px(54.),
++                geometry.px(y),
++            )
++        } else {
++            canvas.draw_volume_capsule(gfx, layers, geometry)
++        }
+     }
+ }
+ 
+diff --git a/apps/dock/src/menubar/render.rs b/apps/dock/src/menubar/render.rs
+index 9e46d2ff9e2bd65457b54c68cdb456dcb211903f..901c494b94392202bfbf03d5b9561720eaa6f7d8 100644
+--- a/apps/dock/src/menubar/render.rs
++++ b/apps/dock/src/menubar/render.rs
+@@ -386,8 +386,7 @@ impl MenuBar {
+         if status.bluetooth_on {
+             items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
+         }
+-        // The control center already opens all of quick settings: the network
+-        // icon goes straight to the list of networks (issue #55).
++        // The network icon opens the Wi-Fi detail page directly.
+         match status.network {
+             Network::Wifi { bars, has_internet } => {
+                 items.push((
+@@ -642,7 +641,7 @@ impl MenuBar {
+                 panel_h,
+                 layout.master.width() / 2.0,
+             )?;
+-            self.draw_volume_capsule(gfx, &master_content, master_geometry)?;
++            self.draw_volume_control(gfx, &master_content, master_geometry, None)?;
+             let mut bounding_span = layout.master;
+ 
+             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
+@@ -747,7 +746,52 @@ impl MenuBar {
+         }
+         // While the slider is open, a click on the speaker reaches the bar
+         // (to close it) instead of dismissing it first from the hook.
+-        let (speaker_left, speaker_right) = icon_zone.unwrap_or_default();
++        let mut protected = icon_zone;
++        if look.panel == Some(Island::Center) {
++            let anchor = self.center.anchor();
++            if let Some(&(left, right, _)) = self
++                .zones
++                .iter()
++                .find(|(_, _, a)| *a == anchor)
++                .or_else(|| {
++                    self.zones
++                        .iter()
++                        .find(|(_, _, a)| *a == Action::QuickSettings)
++                })
++            {
++                protected = Some((left, right));
++                let center = (left + right) * 0.5;
++                let panel_width = px(350.).min((width - px(16.)).max(1.));
++                let panel_left = (center - panel_width * 0.5)
++                    .clamp(px(8.), (width - panel_width - px(8.)).max(px(8.)))
++                    .round();
++                let span = Span {
++                    left: panel_left,
++                    right: panel_left + panel_width,
++                };
++                let geometry = IslandGeometry::new(span, height + px(PANEL_GAP), look);
++                let group = c.CreateContainerVisual()?;
++                let content = popup_surface(
++                    gfx,
++                    look.popup_theme(),
++                    &group.Children()?,
++                    geometry,
++                    px(look.panel_height()),
++                    px(23.),
++                )?;
++                self.draw_center(gfx, &content, geometry, look)?;
++                layers.InsertAtTop(&group)?;
++                if system::animations_enabled()
++                    && self.look.as_ref().and_then(|l| l.panel) != look.panel
++                {
++                    let _ = animate_volume_enter(gfx, &group, center, height, px(7.), false);
++                }
++                self.panel_visual = Some(group);
++                self.icon_row_span = span;
++                self.panel_span = span;
++            }
++        }
++        let (speaker_left, speaker_right) = protected.unwrap_or_default();
+         if let Some(drag) = self.volume_drag {
+             let new_span = self.island_hits.iter().find_map(|hit| match hit.action {
+                 IslandAction::Volume(span) => Some(span),
+@@ -1120,7 +1164,7 @@ impl MenuBar {
+                         }
+                     }
+                 }
+-                Island::Volume | Island::Notice | Island::Shelf => {}
++                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
+                 Island::Usage => {
+                     let anchors = match style {
+                         _ if groups.is_some() => draw_groups(
+@@ -1155,7 +1199,9 @@ impl MenuBar {
+             let (left, right) = match kind {
+                 Island::Music => (span.left, divider.unwrap_or(span.right)),
+                 Island::Usage => (divider.unwrap_or(span.left), span.right),
+-                Island::Volume | Island::Notice | Island::Shelf => (span.left, span.right),
++                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {
++                    (span.left, span.right)
++                }
+             };
+             self.island_hits.push(IslandHit {
+                 bounds: (left, 0.0, right, bar_height),
+@@ -1168,9 +1214,11 @@ impl MenuBar {
+             let desired = px(match kind {
+                 Island::Music if card => PLAYER_CARD_WIDTH,
+                 Island::Music => 360.0,
+-                Island::Usage | Island::Volume | Island::Notice | Island::Shelf => {
+-                    ISLAND_EXPANDED_WIDTH
+-                }
++                Island::Usage
++                | Island::Center
++                | Island::Volume
++                | Island::Notice
++                | Island::Shelf => ISLAND_EXPANDED_WIDTH,
+             });
+             if merged {
+                 let height = px(look.panel_height());
+@@ -1222,7 +1270,7 @@ impl MenuBar {
+                     Island::Usage => {
+                         self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
+                     }
+-                    Island::Volume | Island::Notice | Island::Shelf => {}
++                    Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
+                 }
+                 layers.InsertAtTop(&panel_group)?;
+                 self.animate_merged(gfx, look, &group, &clip, closed)?;
+@@ -1312,7 +1360,7 @@ impl MenuBar {
+                             volume_height,
+                             span.width() / 2.0,
+                         )?;
+-                        self.draw_volume_capsule(gfx, &volume_content, volume_geometry)?;
++                        self.draw_volume_control(gfx, &volume_content, volume_geometry, None)?;
+                         // Keep the small bridge between surfaces interactive,
+                         // so moving towards the volume does not dismiss it.
+                         self.panel_span.left = self.panel_span.left.min(span.left);
+@@ -1322,7 +1370,7 @@ impl MenuBar {
+                 Island::Usage => {
+                     self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
+                 }
+-                Island::Volume | Island::Notice | Island::Shelf => {}
++                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
+             }
+             layers.InsertAtTop(&panel_group)?;
+             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
 diff --git a/apps/dock/src/menubar/visibility.rs b/apps/dock/src/menubar/visibility.rs
-index 29a2525b4a9c0de017dee8aedda5704eaa649991..b8a069d5eb7da2c7de9e7e8bf6305a3bd0b191f5 100644
+index 29a2525b4a9c0de017dee8aedda5704eaa649991..c1889734d7ea9a7a5df2ad9e7d722e2f457bd9a5 100644
 --- a/apps/dock/src/menubar/visibility.rs
 +++ b/apps/dock/src/menubar/visibility.rs
-@@ -838,6 +838,33 @@ impl MenuBar {
+@@ -139,7 +139,7 @@ impl MenuBar {
+             self.cancel_island_hover();
+         }
+         // A notice keeps the bar down until it is answered or expires.
+-        if !inside && self.holds_notice() {
++        if !inside && (self.holds_notice() || self.panel == Some(Island::Center)) {
+             return Ok(());
+         }
+         if !inside && self.panel.is_some() {
+@@ -424,6 +424,9 @@ impl MenuBar {
+         } else {
+             self.triggers_span
+         };
++        if self.panel == Some(Island::Center) {
++            return Ok(());
++        }
+         if self.panel.is_some() && (x < span.left || x >= span.right) {
+             self.dismiss_island(gfx)?;
+         } else if self.panel_exit.is_some() && self.panel.is_some() {
+@@ -709,8 +712,13 @@ impl MenuBar {
+         self.app_volume_worker.invalidate();
+         self.volume_mixer_expanded = false;
+         self.app_sessions.clear();
+-        if self.panel.take().is_some() {
++        if let Some(closed) = self.panel.take() {
+             self.refresh(gfx)?;
++            // The center stays up when the pointer leaves. Re-evaluate auto-hide
++            // after dismissal even when no further leave message will arrive.
++            if closed == Island::Center && self.auto_hide && self.visible {
++                self.check_pointer(gfx)?;
++            }
+         }
+         Ok(())
+     }
+@@ -826,8 +834,13 @@ impl MenuBar {
+         self.app_volume_worker.invalidate();
+         self.volume_mixer_expanded = false;
+         self.app_sessions.clear();
+-        if self.panel.take().is_some() {
++        if let Some(closed) = self.panel.take() {
+             self.refresh(gfx)?;
++            // The center stays up when the pointer leaves. Re-evaluate auto-hide
++            // after dismissal even when no further leave message will arrive.
++            if closed == Island::Center && self.auto_hide && self.visible {
++                self.check_pointer(gfx)?;
++            }
+         }
+         Ok(())
+     }
+@@ -838,6 +851,33 @@ impl MenuBar {
          (self.visible && self.reserves()).then_some(self.bounds)
      }
  
@@ -1019,6 +3824,29 @@ index 29a2525b4a9c0de017dee8aedda5704eaa649991..b8a069d5eb7da2c7de9e7e8bf6305a3b
      /// Positions the window and reserves (or frees) its strip of the screen.
      pub(super) fn place(&mut self) -> Result<()> {
          self.sync_progress_watch();
+diff --git a/apps/dock/src/menubar/window.rs b/apps/dock/src/menubar/window.rs
+index 3624f6c3b9027ca8b8cd7e6282f78f7106c3a710..68e393ddda10b725a074d655f0b3cb63c9f6ce5a 100644
+--- a/apps/dock/src/menubar/window.rs
++++ b/apps/dock/src/menubar/window.rs
+@@ -160,6 +160,10 @@ pub(super) unsafe extern "system" fn mirror_proc(
+             }
+             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+         }
++        WM_TIMER if w.0 == super::center::TIMER => {
++            app::menu_bar_center_timer(hwnd);
++            return LRESULT(0);
++        }
+         WM_TIMER if w.0 == POINTER_TIMER => MirrorEvent::CheckPointer,
+         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => MirrorEvent::IslandHover,
+         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
+@@ -271,6 +275,7 @@ pub(super) unsafe extern "system" fn bar_proc(
+             }
+             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+         }
++        WM_TIMER if w.0 == super::center::TIMER => app::menu_bar_center_timer(hwnd),
+         WM_TIMER if w.0 == POINTER_TIMER => app::menu_bar_check_pointer(),
+         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => app::menu_bar_island_hover_tick(),
+         WM_TIMER if w.0 == VOLUME_TIMER => app::menu_bar_volume_flush(),
 diff --git a/crates/muelle-search/Cargo.toml b/crates/muelle-search/Cargo.toml
 index 36b12eb1e405fccd1a01e75112e6774c875e6f00..1958a9b69d8def0e1b7456eba43a2986464a4706 100644
 --- a/crates/muelle-search/Cargo.toml

@@ -350,11 +350,12 @@ impl MenuBar {
         canvas.draw_player_card(gfx, layers, geometry, island_height, track, cover)
     }
 
-    pub(super) fn draw_volume_capsule(
+    pub(super) fn draw_volume_control(
         &mut self,
         gfx: &Gfx,
         layers: &VisualCollection,
         geometry: IslandGeometry,
+        row: Option<f32>,
     ) -> Result<()> {
         let empty_library = media::LibrarySnapshot::default();
         let empty_search = muelle_search::textfield::TextField::default();
@@ -378,7 +379,18 @@ impl MenuBar {
             player_height: 180.0,
             chevron_down: false,
         };
-        canvas.draw_volume_capsule(gfx, layers, geometry)
+        if let Some(y) = row {
+            canvas.draw_card_volume(
+                gfx,
+                layers,
+                geometry,
+                geometry.px(27.),
+                geometry.width - geometry.px(54.),
+                geometry.px(y),
+            )
+        } else {
+            canvas.draw_volume_capsule(gfx, layers, geometry)
+        }
     }
 }
 

@@ -139,7 +139,7 @@ impl MenuBar {
             self.cancel_island_hover();
         }
         // A notice keeps the bar down until it is answered or expires.
-        if !inside && self.holds_notice() {
+        if !inside && (self.holds_notice() || self.panel == Some(Island::Center)) {
             return Ok(());
         }
         if !inside && self.panel.is_some() {
@@ -424,6 +424,9 @@ impl MenuBar {
         } else {
             self.triggers_span
         };
+        if self.panel == Some(Island::Center) {
+            return Ok(());
+        }
         if self.panel.is_some() && (x < span.left || x >= span.right) {
             self.dismiss_island(gfx)?;
         } else if self.panel_exit.is_some() && self.panel.is_some() {
@@ -709,8 +712,13 @@ impl MenuBar {
         self.app_volume_worker.invalidate();
         self.volume_mixer_expanded = false;
         self.app_sessions.clear();
-        if self.panel.take().is_some() {
+        if let Some(closed) = self.panel.take() {
             self.refresh(gfx)?;
+            // The center stays up when the pointer leaves. Re-evaluate auto-hide
+            // after dismissal even when no further leave message will arrive.
+            if closed == Island::Center && self.auto_hide && self.visible {
+                self.check_pointer(gfx)?;
+            }
         }
         Ok(())
     }
@@ -826,8 +834,13 @@ impl MenuBar {
         self.app_volume_worker.invalidate();
         self.volume_mixer_expanded = false;
         self.app_sessions.clear();
-        if self.panel.take().is_some() {
+        if let Some(closed) = self.panel.take() {
             self.refresh(gfx)?;
+            // The center stays up when the pointer leaves. Re-evaluate auto-hide
+            // after dismissal even when no further leave message will arrive.
+            if closed == Island::Center && self.auto_hide && self.visible {
+                self.check_pointer(gfx)?;
+            }
         }
         Ok(())
     }

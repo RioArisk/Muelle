@@ -2,8 +2,7 @@
 //!
 //! Hiding the Windows taskbar also hides its clock and status area; this bar
 //! brings them back: the name of the app in front, the battery, a control
-//! center button (opens the Windows quick settings: network, volume,
-//! brightness) and the date and time (opens the notification center).
+//! center button (opens a native connectivity and audio panel) and the date and time (opens the notification center).
 //!
 //! Cost while idle: one timer that fires once a minute, on the minute, to
 //! redraw the clock. Everything else is event-driven.
@@ -16,6 +15,7 @@
 //! Widgets appear only if the user has them on the Windows taskbar. Network
 //! and volume changes arrive through separate notifications; nothing polls.
 
+pub(crate) mod center;
 mod clock;
 pub(crate) mod controls;
 mod events;
@@ -551,6 +551,7 @@ impl Look {
             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
             Some(Island::Music) => self.player_height(),
             Some(Island::Volume) => volume_mixer::VERTICAL_PANEL_HEIGHT,
+            Some(Island::Center) => center::HEIGHT,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
             Some(Island::Shelf) => shelf_panel::height(&self.shelf),
@@ -560,7 +561,7 @@ impl Look {
 
     fn panel_height(&self) -> f32 {
         let natural = self.panel_content_height();
-        if self.panel == Some(Island::Usage) {
+        if matches!(self.panel, Some(Island::Usage | Island::Center)) {
             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
                 - HEIGHT
                 - PANEL_GAP
@@ -579,6 +580,7 @@ pub(crate) enum Island {
     /// The volume slider under the speaker icon (issue #55): not opened
     /// from the island, so it has no trigger there.
     Volume,
+    Center,
     /// A Claude Code notice, which stays until it is answered or expires.
     Notice,
     /// Copies of files dropped on the bar, to drag into another app.
@@ -588,7 +590,7 @@ pub(crate) enum Island {
 impl Island {
     /// Whether it hangs under an icon of the bar rather than the island.
     fn hangs_from_icon(self) -> bool {
-        self == Island::Volume
+        matches!(self, Island::Volume | Island::Center)
     }
 }
 
@@ -654,6 +656,7 @@ pub(crate) struct VolumeTrack {
 
 #[derive(Clone, Copy)]
 pub(crate) enum IslandAction {
+    Center(center::Command),
     Toggle(Island),
     Media(MediaControl),
     Player(u64),
@@ -985,6 +988,7 @@ impl Drop for ExitAnimation {
 }
 
 pub struct MenuBar {
+    center: center::Center,
     bluetooth: Option<bluetooth::Monitor>,
     /// In the bar row, where the pointer keeps the volume slider open: the
     /// speaker and the width of the slider under it. Empty while closed.

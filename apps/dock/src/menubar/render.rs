@@ -386,8 +386,7 @@ impl MenuBar {
         if status.bluetooth_on {
             items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
         }
-        // The control center already opens all of quick settings: the network
-        // icon goes straight to the list of networks (issue #55).
+        // The network icon opens the Wi-Fi detail page directly.
         match status.network {
             Network::Wifi { bars, has_internet } => {
                 items.push((
@@ -642,7 +641,7 @@ impl MenuBar {
                 panel_h,
                 layout.master.width() / 2.0,
             )?;
-            self.draw_volume_capsule(gfx, &master_content, master_geometry)?;
+            self.draw_volume_control(gfx, &master_content, master_geometry, None)?;
             let mut bounding_span = layout.master;
 
             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
@@ -747,7 +746,52 @@ impl MenuBar {
         }
         // While the slider is open, a click on the speaker reaches the bar
         // (to close it) instead of dismissing it first from the hook.
-        let (speaker_left, speaker_right) = icon_zone.unwrap_or_default();
+        let mut protected = icon_zone;
+        if look.panel == Some(Island::Center) {
+            let anchor = self.center.anchor();
+            if let Some(&(left, right, _)) = self
+                .zones
+                .iter()
+                .find(|(_, _, a)| *a == anchor)
+                .or_else(|| {
+                    self.zones
+                        .iter()
+                        .find(|(_, _, a)| *a == Action::QuickSettings)
+                })
+            {
+                protected = Some((left, right));
+                let center = (left + right) * 0.5;
+                let panel_width = px(350.).min((width - px(16.)).max(1.));
+                let panel_left = (center - panel_width * 0.5)
+                    .clamp(px(8.), (width - panel_width - px(8.)).max(px(8.)))
+                    .round();
+                let span = Span {
+                    left: panel_left,
+                    right: panel_left + panel_width,
+                };
+                let geometry = IslandGeometry::new(span, height + px(PANEL_GAP), look);
+                let group = c.CreateContainerVisual()?;
+                let content = popup_surface(
+                    gfx,
+                    look.popup_theme(),
+                    &group.Children()?,
+                    geometry,
+                    px(look.panel_height()),
+                    px(23.),
+                )?;
+                self.draw_center(gfx, &content, geometry, look)?;
+                layers.InsertAtTop(&group)?;
+                if system::animations_enabled()
+                    && self.look.as_ref().and_then(|l| l.panel) != look.panel
+                {
+                    let _ = animate_volume_enter(gfx, &group, center, height, px(7.), false);
+                }
+                self.panel_visual = Some(group);
+                self.icon_row_span = span;
+                self.panel_span = span;
+            }
+        }
+        let (speaker_left, speaker_right) = protected.unwrap_or_default();
         if let Some(drag) = self.volume_drag {
             let new_span = self.island_hits.iter().find_map(|hit| match hit.action {
                 IslandAction::Volume(span) => Some(span),
@@ -1120,7 +1164,7 @@ impl MenuBar {
                         }
                     }
                 }
-                Island::Volume | Island::Notice | Island::Shelf => {}
+                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
                 Island::Usage => {
                     let anchors = match style {
                         _ if groups.is_some() => draw_groups(
@@ -1155,7 +1199,9 @@ impl MenuBar {
             let (left, right) = match kind {
                 Island::Music => (span.left, divider.unwrap_or(span.right)),
                 Island::Usage => (divider.unwrap_or(span.left), span.right),
-                Island::Volume | Island::Notice | Island::Shelf => (span.left, span.right),
+                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {
+                    (span.left, span.right)
+                }
             };
             self.island_hits.push(IslandHit {
                 bounds: (left, 0.0, right, bar_height),
@@ -1168,9 +1214,11 @@ impl MenuBar {
             let desired = px(match kind {
                 Island::Music if card => PLAYER_CARD_WIDTH,
                 Island::Music => 360.0,
-                Island::Usage | Island::Volume | Island::Notice | Island::Shelf => {
-                    ISLAND_EXPANDED_WIDTH
-                }
+                Island::Usage
+                | Island::Center
+                | Island::Volume
+                | Island::Notice
+                | Island::Shelf => ISLAND_EXPANDED_WIDTH,
             });
             if merged {
                 let height = px(look.panel_height());
@@ -1222,7 +1270,7 @@ impl MenuBar {
                     Island::Usage => {
                         self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                     }
-                    Island::Volume | Island::Notice | Island::Shelf => {}
+                    Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
                 }
                 layers.InsertAtTop(&panel_group)?;
                 self.animate_merged(gfx, look, &group, &clip, closed)?;
@@ -1312,7 +1360,7 @@ impl MenuBar {
                             volume_height,
                             span.width() / 2.0,
                         )?;
-                        self.draw_volume_capsule(gfx, &volume_content, volume_geometry)?;
+                        self.draw_volume_control(gfx, &volume_content, volume_geometry, None)?;
                         // Keep the small bridge between surfaces interactive,
                         // so moving towards the volume does not dismiss it.
                         self.panel_span.left = self.panel_span.left.min(span.left);
@@ -1322,7 +1370,7 @@ impl MenuBar {
                 Island::Usage => {
                     self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                 }
-                Island::Volume | Island::Notice | Island::Shelf => {}
+                Island::Center | Island::Volume | Island::Notice | Island::Shelf => {}
             }
             layers.InsertAtTop(&panel_group)?;
             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);

@@ -25,15 +25,15 @@ use super::{Frame, usb, visibility};
 
 // Optional Windows compatibility property, not a device protocol or a public
 // promise of battery support. Missing/invalid values remain unknown.
-const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+pub(crate) const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 const BT_ADDRESS: &str = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
 const PRESENT: &str = "System.Devices.Present";
 const CONTAINER: &str = "System.Devices.ContainerId";
-const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
+pub(crate) const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
 const AEP_ADDRESS: &str = "System.Devices.Aep.DeviceAddress";
-const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+pub(crate) const CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const CATEGORY: &str = "System.Devices.Aep.Category";
-const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
+pub(crate) const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
 // Include Bluetooth, HID and MEDIA classes plus Bluetooth Classic/HFP/LE
 // enumerator nodes (`BTHENUM`, `BTHLE`/`BTHLEDEVICE`, `BTHHFENUM`) where
 // Windows keeps headphone and earbud batteries even under the System class
@@ -265,7 +265,7 @@ fn watch(
     Ok(watch)
 }
 
-fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
+pub(crate) fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
     info.Properties()
         .ok()?
         .Lookup(&HSTRING::from(name))
@@ -273,12 +273,12 @@ fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
         .cast()
         .ok()
 }
-fn container(info: &DeviceInformation, name: &str) -> Option<String> {
+pub(crate) fn container(info: &DeviceInformation, name: &str) -> Option<String> {
     let id = property(info, name)?.GetGuid().ok()?;
     (id != windows::core::GUID::zeroed()).then(|| format!("{id:?}"))
 }
 
-fn battery_percent(info: &DeviceInformation) -> Option<u8> {
+pub(crate) fn battery_percent(info: &DeviceInformation) -> Option<u8> {
     let value = property(info, BATTERY)?;
     let raw = value
         .GetUInt8()

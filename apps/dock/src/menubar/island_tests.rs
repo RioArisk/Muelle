@@ -876,14 +876,20 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
     });
     for style in [IslandStyle::Notch, IslandStyle::Bubble] {
         look.widgets.island_style = style;
-        for scale in [1.0, 1.5, 2.0] {
+        // The full provider list can now overflow even at 100% on a 768px screen.
+        // Keep both the roomy and the constrained cases as the list evolves.
+        for (scale, height) in [(1.0, 2160), (1.0, 768), (1.5, 768), (2.0, 768)] {
+            look.screen.top = -height;
             look.scale = scale;
             for light in [false, true] {
                 look.light = light;
                 bar.usage_scroll = 0.0;
                 bar.build(&gfx, &look)?;
-                assert!(bar.visual_height <= 769, "popup must fit a 768 px display");
-                if scale == 1.0 {
+                assert!(
+                    bar.visual_height <= height + 1,
+                    "popup must fit a {height}px display"
+                );
+                if height == 2160 {
                     assert!(bar.usage_viewport.is_none());
                     continue;
                 }

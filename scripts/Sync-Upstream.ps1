@@ -55,7 +55,7 @@ function Invoke-ForkBuild {
     if ($LASTEXITCODE) { throw '正式版编译失败。' }
     $names = @(
         'mirror_only_progress','mirror_transition_respects',
-        'tray_and_launcher_focus','a_game_above_explorer','only_a_present_desktop',
+        'tray_and_launcher_focus','a_game_above_explorer','only_a_present_desktop','focused_topmost_workspace',
         'grid_pages_have','grid_pins_keep','grid_search_is_local'
     )
     $result = & cargo test --release --locked -p muelle -p muelle-shell -p muelle-search -- @names

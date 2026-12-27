@@ -68,13 +68,20 @@ pub enum DisplayCoverage {
 
 #[must_use]
 pub fn display_coverage(screen: RECT) -> DisplayCoverage {
+    display_coverage_in(screen, screen)
+}
+
+/// The reserved bar strip may already have been released by the shell.
+/// Keep the expected workspace stable while deciding whether to restore it.
+#[must_use]
+pub fn display_coverage_in(screen: RECT, workspace: RECT) -> DisplayCoverage {
     // SAFETY: Read-only snapshot of the foreground handle for this decision.
     let front = unsafe { GetForegroundWindow() };
     if foreground_covers(front, screen) {
         return DisplayCoverage::Foreground;
     }
     let stack = WindowStack::read();
-    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, front))
+    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, workspace, front))
 }
 
 #[must_use]
@@ -152,7 +159,7 @@ impl WindowStack {
 
 /// None skips a tool or unrelated display. Some(false) is a visible
 /// non-fullscreen surface and stops the search for windows below it.
-fn app_layer(hwnd: HWND, screen: RECT, front: HWND) -> Option<bool> {
+fn app_layer(hwnd: HWND, screen: RECT, workspace: RECT, front: HWND) -> Option<bool> {
     // SAFETY: Only read native window metadata. Handles can disappear.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool()
@@ -183,13 +190,17 @@ fn app_layer(hwnd: HWND, screen: RECT, front: HWND) -> Option<bool> {
         {
             return None;
         }
-        // Picture-in-picture and other floating overlays stay above the
-        // app the display shows; look past them.
+        // A topmost app filling the foreground workspace is not a floating
+        // video. Looking through it would find the game behind a maximized app.
         if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
-            return None;
+            return topmost_workspace_layer(hwnd == front, rect, workspace);
         }
         Some(fullscreen_owner_chain(hwnd, screen))
     }
+}
+
+fn topmost_workspace_layer(focused: bool, rect: RECT, workspace: RECT) -> Option<bool> {
+    (focused && covers(rect, workspace)).then_some(false)
 }
 
 pub(super) fn intersects(a: RECT, b: RECT) -> bool {
@@ -337,6 +348,30 @@ mod desktop_tests {
     };
     fn h(n: usize) -> HWND {
         HWND(n as *mut _)
+    }
+
+    #[test]
+    fn focused_topmost_workspace_blocks_background_game_but_not_picture_in_picture() {
+        let work = RECT { top: 35, ..MAIN };
+        let pip = RECT {
+            left: 2100,
+            top: 1100,
+            ..MAIN
+        };
+        let stack = WindowStack::new(vec![h(1), h(2)], None);
+        let result = |focused, rect| {
+            stack.coverage_behind(MAIN, |hwnd| {
+                if hwnd == h(1) {
+                    topmost_workspace_layer(focused, rect, work)
+                } else {
+                    Some(true)
+                }
+            })
+        };
+        assert_eq!(result(true, work), DisplayCoverage::Clear);
+        assert_eq!(result(true, pip), DisplayCoverage::Background);
+        assert_eq!(result(false, work), DisplayCoverage::Background);
+        assert_eq!(result(true, SIDE), DisplayCoverage::Background);
     }
 
     #[test]

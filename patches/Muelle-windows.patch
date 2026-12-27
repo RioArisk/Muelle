@@ -501,7 +501,7 @@ index 254cd62e17c7c2c2875cbab3cf96986855f94106..1d36cc22d9c6aa046cf07f5c7c297a49
                  })
                  .and_then(|()| {
 diff --git a/apps/dock/src/app/visibility.rs b/apps/dock/src/app/visibility.rs
-index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271bfbeed12 100644
+index 0c8be50ea43582feeec15940151180127dd08346..272310f40ef410d8daeb2b750c6796358fdb5ae6 100644
 --- a/apps/dock/src/app/visibility.rs
 +++ b/apps/dock/src/app/visibility.rs
 @@ -16,7 +16,10 @@ use windows::{
@@ -660,7 +660,7 @@ index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271
      /// Desktop icons stay clear of an Intelligent menu bar and Dock, which show
      /// over the desktop without reserving their strips.
      pub(super) fn sync_desktop_icons(&self) {
-@@ -743,12 +810,9 @@ impl App {
+@@ -743,12 +810,23 @@ impl App {
          let Some(monitor) = primary_monitor() else {
              return Ok(());
          };
@@ -670,13 +670,27 @@ index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271
 -        // another display.
 -        let bar_display_fullscreen =
 -            bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
-+        let coverage = tracker::display_coverage(monitor.screen);
++        let mut workspace = RECT {
++            left: monitor.work_left,
++            top: monitor.work_top,
++            right: monitor.work_right,
++            bottom: monitor.work_bottom,
++        };
++        if self.config.menu_bar
++            && !self.config.menu_bar_auto_hide
++            && !self.config.menu_bar_smart_hide
++        {
++            workspace.top = workspace
++                .top
++                .max(monitor.screen.top + MenuBar::strip_height(monitor.scale));
++        }
++        let coverage = tracker::display_coverage_in(monitor.screen, workspace);
 +        let bar_fullscreen = coverage == tracker::DisplayCoverage::Foreground;
 +        let bar_display_fullscreen = coverage != tracker::DisplayCoverage::Clear;
          self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
          let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
          let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
-@@ -811,12 +875,12 @@ impl App {
+@@ -811,12 +889,12 @@ impl App {
          self.sync_desktop_icons();
          // Windows sometimes omits the shell event when a full-screen app
          // closes or switches desktops. Poll only while our UI is hidden.
@@ -694,7 +708,7 @@ index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271
                  SetTimer(
                      Some(self.input),
                      FULLSCREEN_TIMER,
-@@ -866,10 +930,7 @@ impl App {
+@@ -866,10 +944,7 @@ impl App {
                  stage.scene.set_shimmer_visible(self.dock_on_screen())?;
              }
          }
@@ -706,7 +720,7 @@ index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271
              // SAFETY: This UI thread owns the timer.
              unsafe {
                  let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
-@@ -891,8 +952,7 @@ impl App {
+@@ -891,8 +966,7 @@ impl App {
          let Some(monitor) = primary_monitor() else {
              return;
          };
@@ -1514,7 +1528,7 @@ index 8e0c3f3941f4bba1898334788838c981282be5bd..cebf9e221a7143b604730bb7bea016fe
              });
      }
 diff --git a/crates/muelle-shell/src/tracker.rs b/crates/muelle-shell/src/tracker.rs
-index c52531d4626c3f4c5dfb1bb4960fb27b7786bb28..e67d20acd9692ae9a4eb851e9fa621c588781f99 100644
+index c52531d4626c3f4c5dfb1bb4960fb27b7786bb28..aa5bf100ddca93b65f3ab5c959e64994df4fb8e2 100644
 --- a/crates/muelle-shell/src/tracker.rs
 +++ b/crates/muelle-shell/src/tracker.rs
 @@ -53,7 +53,8 @@ pub use hidden::{has_hidden_main_window, hidden_main_windows};
@@ -1522,13 +1536,13 @@ index c52531d4626c3f4c5dfb1bb4960fb27b7786bb28..e67d20acd9692ae9a4eb851e9fa621c5
  
  pub use fullscreen::{
 -    display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
-+    DisplayCoverage, WindowStack, display_coverage, display_is_fullscreen,
++    DisplayCoverage, WindowStack, display_coverage, display_coverage_in, display_is_fullscreen,
 +    foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
  };
  
  #[derive(Clone, Debug, PartialEq, Eq)]
 diff --git a/crates/muelle-shell/src/tracker/fullscreen.rs b/crates/muelle-shell/src/tracker/fullscreen.rs
-index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f85545cba 100644
+index d11385aacb97b148498db40f8c39d6576e96d1b6..0cbe0d0ed83d54f3bd03d2e4e2e5abdf9052651e 100644
 --- a/crates/muelle-shell/src/tracker/fullscreen.rs
 +++ b/crates/muelle-shell/src/tracker/fullscreen.rs
 @@ -7,9 +7,9 @@ use windows::{
@@ -1559,7 +1573,7 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
          if hwnd.is_invalid() || is_desktop(hwnd) || is_task_switcher(hwnd) {
              return false;
          }
-@@ -53,63 +57,139 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
+@@ -53,63 +57,150 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
      }
  }
  
@@ -1578,13 +1592,20 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +
 +#[must_use]
 +pub fn display_coverage(screen: RECT) -> DisplayCoverage {
++    display_coverage_in(screen, screen)
++}
++
++/// The reserved bar strip may already have been released by the shell.
++/// Keep the expected workspace stable while deciding whether to restore it.
++#[must_use]
++pub fn display_coverage_in(screen: RECT, workspace: RECT) -> DisplayCoverage {
 +    // SAFETY: Read-only snapshot of the foreground handle for this decision.
 +    let front = unsafe { GetForegroundWindow() };
 +    if foreground_covers(front, screen) {
 +        return DisplayCoverage::Foreground;
 +    }
 +    let stack = WindowStack::read();
-+    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, front))
++    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, workspace, front))
 +}
 +
  #[must_use]
@@ -1602,6 +1623,22 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 -        // synchronous enumeration.
 -        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
 -        true.into()
+-    }
+-    let mut all: Vec<HWND> = Vec::new();
+-    // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
+-    // top of the z-order down, and the Vec outlives the call.
+-    unsafe {
+-        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+-        let own = GetCurrentProcessId();
+-        for hwnd in all {
+-            if !IsWindowVisible(hwnd).as_bool()
+-                || IsIconic(hwnd).as_bool()
+-                || is_cloaked(hwnd)
+-                || is_desktop(hwnd)
+-                || is_task_switcher(hwnd)
+-            {
+-                continue;
+-            }
 +    display_coverage(screen) != DisplayCoverage::Clear
 +}
 +
@@ -1628,7 +1665,25 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +            let desktop = crate::desktop_icons::desktop_view()
 +                .map(|(host, _)| host)
 +                .unwrap_or_else(|| GetShellWindow());
-+            let mut rect = RECT::default();
+             let mut rect = RECT::default();
+-            if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
+-                continue;
+-            }
+-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+-            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+-                continue;
+-            }
+-            let mut pid = 0u32;
+-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+-            if pid == own || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)) {
+-                continue;
+-            }
+-            // Picture-in-picture and other floating overlays stay above the
+-            // app the display shows; look past them.
+-            if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
+-                continue;
+-            }
+-            return Some(hwnd);
 +            let surface = (!desktop.is_invalid()
 +                && IsWindowVisible(desktop).as_bool()
 +                && !IsIconic(desktop).as_bool()
@@ -1669,48 +1724,16 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +            DisplayCoverage::Background
 +        } else {
 +            DisplayCoverage::Clear
-+        }
+         }
      }
--    let mut all: Vec<HWND> = Vec::new();
--    // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
--    // top of the z-order down, and the Vec outlives the call.
+-    None
 +}
 +
 +/// None skips a tool or unrelated display. Some(false) is a visible
 +/// non-fullscreen surface and stops the search for windows below it.
-+fn app_layer(hwnd: HWND, screen: RECT, front: HWND) -> Option<bool> {
++fn app_layer(hwnd: HWND, screen: RECT, workspace: RECT, front: HWND) -> Option<bool> {
 +    // SAFETY: Only read native window metadata. Handles can disappear.
-     unsafe {
--        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
--        let own = GetCurrentProcessId();
--        for hwnd in all {
--            if !IsWindowVisible(hwnd).as_bool()
--                || IsIconic(hwnd).as_bool()
--                || is_cloaked(hwnd)
--                || is_desktop(hwnd)
--                || is_task_switcher(hwnd)
--            {
--                continue;
--            }
--            let mut rect = RECT::default();
--            if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
--                continue;
--            }
--            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
--            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
--                continue;
--            }
--            let mut pid = 0u32;
--            GetWindowThreadProcessId(hwnd, Some(&mut pid));
--            if pid == own || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)) {
--                continue;
--            }
--            // Picture-in-picture and other floating overlays stay above the
--            // app the display shows; look past them.
--            if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
--                continue;
--            }
--            return Some(hwnd);
++    unsafe {
 +        if !IsWindowVisible(hwnd).as_bool()
 +            || IsIconic(hwnd).as_bool()
 +            || is_cloaked(hwnd)
@@ -1727,7 +1750,7 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +        // replaces the visible application while it has focus.
 +        if hwnd == front && is_launcher(hwnd) {
 +            return Some(false);
-         }
++        }
 +        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
 +        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
 +            return None;
@@ -1739,18 +1762,21 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +        {
 +            return None;
 +        }
-+        // Picture-in-picture and other floating overlays stay above the
-+        // app the display shows; look past them.
++        // A topmost app filling the foreground workspace is not a floating
++        // video. Looking through it would find the game behind a maximized app.
 +        if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
-+            return None;
++            return topmost_workspace_layer(hwnd == front, rect, workspace);
 +        }
 +        Some(fullscreen_owner_chain(hwnd, screen))
-     }
--    None
++    }
++}
++
++fn topmost_workspace_layer(focused: bool, rect: RECT, workspace: RECT) -> Option<bool> {
++    (focused && covers(rect, workspace)).then_some(false)
  }
  
  pub(super) fn intersects(a: RECT, b: RECT) -> bool {
-@@ -171,6 +251,11 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
+@@ -171,6 +262,11 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
      // SAFETY: Read-only queries; bound traversal even if a window changes owners.
      unsafe {
          for _ in 0..16 {
@@ -1762,7 +1788,7 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
              if IsWindowVisible(hwnd).as_bool()
                  && !IsIconic(hwnd).as_bool()
                  && !is_cloaked(hwnd)
-@@ -228,3 +313,88 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
+@@ -228,3 +324,112 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
              )
      }
  }
@@ -1790,6 +1816,30 @@ index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f
 +    };
 +    fn h(n: usize) -> HWND {
 +        HWND(n as *mut _)
++    }
++
++    #[test]
++    fn focused_topmost_workspace_blocks_background_game_but_not_picture_in_picture() {
++        let work = RECT { top: 35, ..MAIN };
++        let pip = RECT {
++            left: 2100,
++            top: 1100,
++            ..MAIN
++        };
++        let stack = WindowStack::new(vec![h(1), h(2)], None);
++        let result = |focused, rect| {
++            stack.coverage_behind(MAIN, |hwnd| {
++                if hwnd == h(1) {
++                    topmost_workspace_layer(focused, rect, work)
++                } else {
++                    Some(true)
++                }
++            })
++        };
++        assert_eq!(result(true, work), DisplayCoverage::Clear);
++        assert_eq!(result(true, pip), DisplayCoverage::Background);
++        assert_eq!(result(false, work), DisplayCoverage::Background);
++        assert_eq!(result(true, SIDE), DisplayCoverage::Background);
 +    }
 +
 +    #[test]

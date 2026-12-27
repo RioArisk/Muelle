@@ -53,7 +53,7 @@ pub use hidden::{has_hidden_main_window, hidden_main_windows};
 pub use topmost::{clear_topmost, is_topmost};
 
 pub use fullscreen::{
-    DisplayCoverage, WindowStack, display_coverage, display_is_fullscreen,
+    DisplayCoverage, WindowStack, display_coverage, display_coverage_in, display_is_fullscreen,
     foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
 };
 

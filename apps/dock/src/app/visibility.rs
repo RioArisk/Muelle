@@ -810,7 +810,21 @@ impl App {
         let Some(monitor) = primary_monitor() else {
             return Ok(());
         };
-        let coverage = tracker::display_coverage(monitor.screen);
+        let mut workspace = RECT {
+            left: monitor.work_left,
+            top: monitor.work_top,
+            right: monitor.work_right,
+            bottom: monitor.work_bottom,
+        };
+        if self.config.menu_bar
+            && !self.config.menu_bar_auto_hide
+            && !self.config.menu_bar_smart_hide
+        {
+            workspace.top = workspace
+                .top
+                .max(monitor.screen.top + MenuBar::strip_height(monitor.scale));
+        }
+        let coverage = tracker::display_coverage_in(monitor.screen, workspace);
         let bar_fullscreen = coverage == tracker::DisplayCoverage::Foreground;
         let bar_display_fullscreen = coverage != tracker::DisplayCoverage::Clear;
         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);

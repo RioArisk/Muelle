@@ -218,18 +218,10 @@ impl MenuBar {
             && x >= self.panel_span.left
             && x < self.panel_span.right
             && y >= self.scale * super::HEIGHT
-            && y <= self.scale * (super::HEIGHT + super::PANEL_GAP + super::center::HEIGHT)
+            && y <= self.scale * (super::HEIGHT + super::PANEL_GAP + self.center.height())
         {
             use super::center::Command;
-            self.center_action(
-                gfx,
-                if delta > 0 {
-                    Command::Previous
-                } else {
-                    Command::Next
-                },
-                x,
-            )?;
+            self.center_action(gfx, Command::Scroll(delta), x)?;
             return Ok(true);
         }
         if self.scroll_app_volume_at(gfx, x, y, delta)? {

@@ -240,6 +240,15 @@ impl MenuBar {
     }
 
     pub fn music_char(&mut self, gfx: &Gfx, unit: u16) -> Result<()> {
+        if self.panel == Some(Island::Center)
+            && self.music_shown()
+            && self
+                .keyboard
+                .as_ref()
+                .is_some_and(MusicKeyboard::owns_focus)
+        {
+            return self.center_char(gfx, unit);
+        }
         if !self.music_shown()
             || !self.library_open
             || !self

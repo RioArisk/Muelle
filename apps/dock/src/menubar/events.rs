@@ -843,6 +843,7 @@ impl MenuBar {
             usage_enabled: self.usage.is_some() && active_providers.any(),
             active_providers,
             panel: self.panel,
+            center_height: self.center.height(),
             notice: self.notice.clone(),
             usage_refreshing: self
                 .usage
@@ -1071,6 +1072,7 @@ impl MenuBar {
         }
         look.notice = self.notice.clone();
         look.panel = self.panel;
+        look.center_height = self.center.height();
         if look.panel != Some(Island::Usage) {
             self.usage_scroll = 0.0;
         }

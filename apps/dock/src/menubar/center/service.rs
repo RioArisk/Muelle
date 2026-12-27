@@ -1,6 +1,10 @@
 //! Bounded background operations. Snapshots contain public device state only.
 //! Never read Wi-Fi keys or persist network or Bluetooth identifiers.
-use super::{Page, wlan};
+use super::{
+    Page, backlight,
+    input::{self, Guard},
+    wlan,
+};
 use muelle_shell::audio_devices;
 use std::{sync::mpsc, time::Duration};
 use windows::{
@@ -28,6 +32,7 @@ pub(super) enum Fault {
     Timeout,
     Unsupported,
     Permission,
+    NotSaved,
 }
 pub(super) type Outcome<T> = Result<T, Fault>;
 #[derive(Clone, Debug)]
@@ -40,6 +45,7 @@ pub(super) struct Peer {
 }
 #[derive(Default)]
 pub(super) struct Snapshot {
+    pub guard: Guard,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
     pub networks: Vec<wlan::Network>,
@@ -50,7 +56,7 @@ pub(super) struct Snapshot {
 pub(super) enum Job {
     Read,
     Scan,
-    Network(wlan::Network),
+    Network(wlan::Network, Option<super::password::Password>, bool),
     Output(String),
     Pair(String),
     Radio(bool, bool, IAsyncOperation<RadioAccessStatus>),
@@ -111,6 +117,12 @@ fn set_radio(wifi: bool, enabled: bool, access: IAsyncOperation<RadioAccessStatu
             Ok(())
         }))
         .map_err(|_| Fault::Unavailable)?;
+    // Repeat the interlock at the last possible point after consent. The
+    // physical keyboard or mouse might have been unplugged with the UI open.
+    if !wifi && !enabled && input::check() != Guard::Safe {
+        let _ = radio.RemoveStateChanged(token);
+        return Err(Fault::Changed);
+    }
     let status = radio.SetStateAsync(desired).and_then(|op| op.join());
     if status == Ok(RadioAccessStatus::Allowed) && radio.State() != Ok(desired) {
         let _ = rx.recv_timeout(Duration::from_secs(4));
@@ -125,23 +137,154 @@ fn set_radio(wifi: bool, enabled: bool, access: IAsyncOperation<RadioAccessStatu
     Ok(())
 }
 
-fn devices(nearby: bool) -> WinResult<Vec<Peer>> {
+// Enumerate locally installed Bluetooth device roots, not UUID service
+// children. This is a cache read and never starts an over-the-air inquiry.
+fn paired() -> Outcome<Vec<Peer>> {
+    use windows::{
+        Win32::Devices::{DeviceAndDriverInstallation::*, Properties::*},
+        core::{GUID, PCWSTR, w},
+    };
+    let mut rows = std::collections::BTreeMap::new();
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    // SAFETY: CM list sizes are UTF-16 counts. Property sizes are byte counts.
+    // All buffers belong to this worker and no device handles are retained.
+    unsafe {
+        for filter in [w!("BTHENUM"), w!("BTHLE")] {
+            let mut n = 0;
+            if CM_Get_Device_ID_List_SizeW(&mut n, filter, flags) != CR_SUCCESS
+                || !(2..=1_048_576).contains(&n)
+            {
+                continue;
+            }
+            let mut buf = vec![0u16; n as usize];
+            if CM_Get_Device_ID_ListW(filter, &mut buf, flags) != CR_SUCCESS {
+                continue;
+            }
+            for path in buf.split(|&v| v == 0).filter(|s| !s.is_empty()) {
+                let id = String::from_utf16_lossy(path);
+                let upper = id.to_ascii_uppercase();
+                if !upper.starts_with(r"BTHENUM\DEV_") && !upper.starts_with(r"BTHLE\DEV_") {
+                    continue;
+                }
+                let mut node = 0;
+                if CM_Locate_DevNodeW(&mut node, PCWSTR(path.as_ptr()), CM_LOCATE_DEVNODE_NORMAL)
+                    != CR_SUCCESS
+                {
+                    continue;
+                }
+                let mut name = [0u16; 512];
+                let mut ty = Default::default();
+                let mut size = size_of_val(&name) as u32;
+                if CM_Get_DevNode_PropertyW(
+                    node,
+                    &DEVPKEY_Device_FriendlyName,
+                    &mut ty,
+                    Some(name.as_mut_ptr().cast()),
+                    &mut size,
+                    0,
+                ) != CR_SUCCESS
+                    || ty != DEVPROP_TYPE_STRING
+                {
+                    continue;
+                }
+                let name = String::from_utf16_lossy(
+                    &name[..name.iter().position(|&u| u == 0).unwrap_or(name.len())],
+                );
+                if name.trim().is_empty() {
+                    continue;
+                }
+                let mut guid = GUID::zeroed();
+                size = size_of_val(&guid) as u32;
+                let container = if CM_Get_DevNode_PropertyW(
+                    node,
+                    &DEVPKEY_Device_ContainerId,
+                    &mut ty,
+                    Some((&raw mut guid).cast()),
+                    &mut size,
+                    0,
+                ) == CR_SUCCESS
+                    && ty == DEVPROP_TYPE_GUID
+                    && guid != GUID::zeroed()
+                {
+                    format!("{guid:?}")
+                } else {
+                    id.clone()
+                };
+                let mut v = 0u8;
+                size = 1;
+                let connected = if CM_Get_DevNode_PropertyW(
+                    node,
+                    &DEVPKEY_DeviceContainer_IsConnected,
+                    &mut ty,
+                    Some(&mut v),
+                    &mut size,
+                    0,
+                ) == CR_SUCCESS
+                    && ty == DEVPROP_TYPE_BOOLEAN
+                {
+                    Some(v != 0)
+                } else {
+                    None
+                };
+                rows.entry(container.clone()).or_insert(Peer {
+                    container,
+                    name,
+                    id,
+                    connected,
+                    battery: None,
+                });
+            }
+        }
+    }
+    let mut list: Vec<_> = rows.into_values().collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(list)
+}
+fn nearby() -> WinResult<Vec<Peer>> {
     use crate::accessories::worker::{
         AEP, AEP_CONTAINER, BATTERY, CONNECTED, battery_percent, container, property,
     };
-    let query = if nearby {
-        AEP.replace("Boolean#True", "Boolean#False")
-    } else {
-        AEP.to_owned()
-    };
+    let query = AEP.replace("Boolean#True", "Boolean#False");
     let props: IIterable<HSTRING> =
         vec![CONNECTED.into(), AEP_CONTAINER.into(), BATTERY.into()].into();
-    let list = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+    // FindAllAsync on AEPs may wait for the entire Bluetooth discovery
+    // cycle. Stream Added events instead and bound a single snapshot.
+    let watcher = DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(
         &HSTRING::from(query),
         &props,
         DeviceInformationKind::AssociationEndpoint,
-    )?
-    .join()?;
+    )?;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let added = tx.clone();
+    let token = watcher.Added(&TypedEventHandler::new(
+        move |_, a: windows::core::Ref<DeviceInformation>| {
+            if let Some(d) = a.as_ref() {
+                let _ = added.try_send(Some(d.clone()));
+            }
+            Ok(())
+        },
+    ))?;
+    let done = watcher.EnumerationCompleted(&TypedEventHandler::new(move |_, _| {
+        let _ = tx.try_send(None);
+        Ok(())
+    }))?;
+    watcher.Start()?;
+    let until = std::time::Instant::now() + Duration::from_millis(5000);
+    let mut list = Vec::new();
+    loop {
+        let remaining = until.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Ok(Some(info)) = rx.recv_timeout(remaining) {
+            list.push(info)
+        } else {
+            break;
+        }
+    }
+    let _ = watcher.Stop();
+    let _ = watcher.RemoveAdded(token);
+    let _ = watcher.RemoveEnumerationCompleted(done);
     let mut by_id = std::collections::BTreeMap::<String, Peer>::new();
     for info in list {
         let Ok(name) = info.Name() else { continue };
@@ -187,14 +330,18 @@ fn pair(id: &str) -> WinResult<DevicePairingResultStatus> {
     info.Pairing()?.PairAsync()?.join()?.Status()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Level {
+    key: String,
+    pub internal: bool,
     pub percent: u8,
     monitor: isize,
 }
 #[cfg(test)]
 pub(super) fn sample_level() -> Level {
     Level {
+        key: String::new(),
+        internal: false,
         percent: 63,
         monitor: 0,
     }
@@ -216,7 +363,15 @@ fn brightness(point: POINT, change: Option<(Level, u8)>) -> Outcome<Level> {
     // bounded to its own reported range and never target a clone group.
     unsafe {
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
-        if monitor.0.is_null() || change.is_some_and(|(old, _)| old.monitor != monitor.0 as isize) {
+        if monitor.0.is_null()
+            || change
+                .as_ref()
+                .is_some_and(|(old, _)| old.monitor != monitor.0 as isize)
+        {
+            return Err(Fault::Changed);
+        }
+        let key = backlight::device(monitor).ok_or(Fault::Unsupported)?;
+        if change.as_ref().is_some_and(|(old, _)| old.key != key) {
             return Err(Fault::Changed);
         }
         let mut count = 0;
@@ -225,16 +380,26 @@ fn brightness(point: POINT, change: Option<(Level, u8)>) -> Outcome<Level> {
         if count != 1 {
             return Err(Fault::Unsupported);
         }
+        if change.as_ref().is_none_or(|(old, _)| old.internal) {
+            match backlight::internal(&key, change.as_ref().map(|(_, v)| *v)) {
+                Ok(percent) => {
+                    return Ok(Level {
+                        key,
+                        internal: true,
+                        percent,
+                        monitor: monitor.0 as isize,
+                    });
+                }
+                Err(Fault::Unsupported) if change.is_none() => {}
+                Err(e) => return Err(e),
+            }
+        }
         let mut physical = [PHYSICAL_MONITOR::default()];
         GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).map_err(|_| Fault::Unsupported)?;
         let guard = Physical(physical[0]);
         let handle = guard.0.hPhysicalMonitor;
-        let (mut caps, mut temp) = (0, 0);
-        if GetMonitorCapabilities(handle, &mut caps, &mut temp) == 0
-            || caps & MC_CAPS_BRIGHTNESS == 0
-        {
-            return Err(Fault::Unsupported);
-        }
+        // Some displays omit MC_CAPS_BRIGHTNESS yet expose a valid
+        // luminance range. Use an actual read before permitting any write.
         let read = || {
             let (mut min, mut value, mut max) = (0, 0, 0);
             if GetMonitorBrightness(handle, &mut min, &mut value, &mut max) == 0
@@ -255,6 +420,8 @@ fn brightness(point: POINT, change: Option<(Level, u8)>) -> Outcome<Level> {
             value
         };
         Ok(Level {
+            key,
+            internal: false,
             percent: ((u64::from(value.saturating_sub(min)) * 100 / u64::from(max - min)).min(100))
                 as u8,
             monitor: monitor.0 as isize,
@@ -268,7 +435,7 @@ pub(super) fn run(page: Page, job: Job, point: POINT) -> (Snapshot, Option<Fault
     let mut light = None;
     let result = match job {
         Job::Read | Job::Scan => Ok(()),
-        Job::Network(n) => wlan::change(&n),
+        Job::Network(n, password, remember) => wlan::change(&n, password, remember),
         Job::Radio(wifi, enabled, access) => set_radio(wifi, enabled, access),
         Job::Pair(id) => match pair(&id) {
             Ok(DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired) => {
@@ -299,11 +466,17 @@ pub(super) fn run(page: Page, job: Job, point: POINT) -> (Snapshot, Option<Fault
         {
             state.wifi = is_on(&list, true);
             state.bluetooth = is_on(&list, false);
+            if state.bluetooth == Some(true) && !matches!(page, Page::Wifi) {
+                state.guard = input::check();
+            }
         }
         match page {
             Page::Wifi if state.wifi != Some(false) => state.networks = wlan::list(scan)?,
-            Page::Bluetooth | Page::Nearby if state.bluetooth != Some(false) => {
-                state.peers = devices(page == Page::Nearby).map_err(|_| Fault::Unavailable)?
+            Page::Bluetooth if state.bluetooth != Some(false) => {
+                state.peers = paired()?;
+            }
+            Page::Nearby if state.bluetooth != Some(false) => {
+                state.peers = nearby().map_err(|_| Fault::Unavailable)?
             }
             Page::Sound => state.outputs = audio_devices::devices(audio_devices::Flow::Output),
             Page::Display => state.brightness = Some(brightness(point, light)?),

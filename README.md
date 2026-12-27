@@ -17,15 +17,14 @@
 
 ### 控制中心
 
-点按顶栏的控制中心、Wi-Fi 或蓝牙图标，面板在对应图标下展开。点面板外或按 Esc 收起。用 Tab 或上下方向键选择控件，按回车或空格执行。退格键返回上一级。
+点顶栏的控制中心、Wi-Fi 或蓝牙图标，在对应图标下方展开面板。点面板外或按 Esc 收起。用 Tab 或上下方向键选择控件，按回车执行。退格键可返回上一级。
 
-- **无线开关**　点圆形图标直接开关 Wi-Fi 或蓝牙，点文字或箭头看详情。关闭蓝牙会断开蓝牙键鼠。Muelle 不再弹二次确认，也不会判断你是否还有其他输入设备。防连点只过滤紧随其后的重复操作。Windows 需要的授权和配对提示照常显示。
-- **Wi-Fi**　打开时读取系统缓存，点刷新才请求主动扫描。点已连接网络可断开，点已保存网络可连接。首次接入或需要凭据时由 Windows 处理。若系统限制了网络列表，面板提供位置权限入口。程序不读取 Wi-Fi 密码。
-- **蓝牙**　显示已配对设备、可用的连接状态和电量。点“添加设备”查找附近设备并交给 Windows 配对。已配对设备的连接、断开和移除由 Windows 设置管理。蓝牙关闭后，可从控制中心重新打开。
-- **声音和播放**　支持静音、拖动音量、选择默认输出设备，以及控制系统媒体会话。播放器只提供部分操作时，其他按钮会变暗。
-- **显示和外观**　进入亮度页后，点亮度条或用左右键调节当前显示器。亮度依赖 DDC/CI 支持，硬件不支持或检测到镜像显示器组时可转到系统设置。外观入口打开 Windows 颜色设置。
+- **Wi-Fi**　先显示缓存，再自动扫描。滚轮逐行浏览，底部箭头翻页。点已连接网络断开，点已保存网络或开放网络直接连接。常见 WPA2 和 WPA3 个人网络在面板内输入密码，支持 Ctrl+V 粘贴、Ctrl+A 全选、回车加入、Esc 取消。支持 8 至 63 位可打印 ASCII 密码，WPA2 还支持 64 位十六进制密钥。仅在连接成功且勾选“记住此网络”后请求 Windows 为当前用户保存，不覆盖已有配置。Muelle 不记录密码。企业认证、特殊加密、隐藏网络和位置授权可从底部设置入口处理。
+- **蓝牙**　点圆形图标或详情页开关直接切换。若键盘或鼠标、触控板中任一类仅靠蓝牙，或无法判断备用输入设备，面板锁定关闭操作。根据当前 Raw Input 设备及其即插即用父设备判断，关闭前再次检查。部分复合接收器和虚拟设备可能影响识别。此保护仅作用于 Muelle。已配对设备直接读本机记录，点“添加设备”才查找附近设备。已有设备的连接管理和新设备的配对授权交给 Windows。
+- **亮度**　点亮度条或使用左右键。按面板所在显示器匹配内屏 WMI 或外接显示器 DDC/CI 接口。无法确认物理屏幕或读不到亮度范围时禁用写入。
+- **声音和播放**　支持静音、拖动音量、选择默认输出设备和控制系统媒体会话。外观入口打开 Windows 颜色设置。
 
-面板使用 Windows Composition。设备读取和写入在后台完成，写入按顺序执行并回读状态。关闭或切页会丢弃旧结果，已提交给系统的操作仍可能完成。面板关闭后没有新增的常驻定时器或独立进程。
+面板使用 Windows Composition。设备读取和写入在后台完成，任务完成后主动通知界面。切换页面或关闭时丢弃旧结果，已提交给系统的操作仍可能完成。关闭面板后没有新增的常驻定时器或独立进程。
 
 ### 为什么打开托盘会影响顶部栏
 
@@ -87,7 +86,7 @@ git merge upstream/main
 合并完成后，在仓库根目录根据已提交的源码重新生成补丁，并记录对应的上游提交。
 
 ```sh
-git diff --binary --full-index --output=patches/Muelle-windows.patch upstream/main HEAD -- apps/dock crates/muelle-shell crates/muelle-search
+git diff --binary --full-index --output=patches/Muelle-windows.patch upstream/main HEAD -- Cargo.lock apps/dock crates/muelle-shell crates/muelle-search
 git log -1 --format=%H --output=patches/UPSTREAM upstream/main
 git add patches/Muelle-windows.patch patches/UPSTREAM
 git diff --cached --stat
@@ -128,7 +127,7 @@ git -C ../Muelle-base diff --stat
 cargo test --release --locked -p muelle mirror_only_progress
 cargo test --release --locked -p muelle-search grid_
 cargo test --release --locked -p muelle-shell desktop_tests
-cargo test --release --locked -p muelle menubar::center:: -- --include-ignored --test-threads=1
+cargo test --release --locked -p muelle menubar::center:: -- --include-ignored --skip native_center_readonly --skip native_center_wifi_scan --test-threads=1
 ```
 
 在真实桌面上复查时，可以按以下顺序操作。

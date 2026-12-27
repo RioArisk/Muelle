@@ -2311,6 +2311,7 @@ dependencies = [
  "windows-future",
  "windows-numerics",
  "winresource",
+ "zeroize",
 ]
 
 [[package]]

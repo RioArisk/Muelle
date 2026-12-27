@@ -14,6 +14,7 @@ recover-browser-z-order = []
 winresource = "0.1"
 
 [dependencies]
+zeroize = "1.9"
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 muelle-config.workspace = true
@@ -52,6 +53,10 @@ windows = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_NetworkManagement_WiFi",
     "Win32_Devices_Display",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_System_Memory",
+    "Win32_UI_Input",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
@@ -80,6 +85,7 @@ windows = { workspace = true, features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Variant",
+    "Win32_System_Wmi",
     "Win32_UI_Shell",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

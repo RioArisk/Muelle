@@ -1,7 +1,10 @@
 //! A single native flyout for the three connectivity entry points.
 //! A result belongs to one receiver on one bar; navigating or closing drops it.
 //! The UI never waits on device I/O. Writes cannot overlap, even across bars.
+mod backlight;
 mod draw;
+mod input;
+mod password;
 mod service;
 mod wlan;
 
@@ -26,6 +29,7 @@ use windows::{
     },
 };
 
+pub(super) const READY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 79;
 pub(super) const TIMER: usize = 15;
 pub(super) const HEIGHT: f32 = 360.;
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +64,11 @@ pub(crate) enum Command {
     Refresh,
     Toggle(bool),
     Network(usize),
+    Submit,
+    Cancel,
+    Remember,
+    Field,
+    Scroll(i16),
     Device(usize),
     Output(usize),
     System(&'static str),
@@ -72,12 +81,16 @@ struct Pending {
     rx: Receiver<(Snapshot, Option<Fault>)>,
     started: Instant,
     writing: bool,
+    scanning: bool,
 }
 #[derive(Default)]
 pub(super) struct Center {
     anchor: Option<Action>,
     page: Page,
     state: Snapshot,
+    form: Option<password::Form>,
+    rescan: bool,
+    wheel: i32,
     pending: Option<Pending>,
     fault: Option<Fault>,
     pressed: Option<Command>,
@@ -131,6 +144,21 @@ impl Center {
     }
     fn writing(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.writing)
+    }
+    pub(super) fn height(&self) -> f32 {
+        if self.form.is_some() {
+            return 260.;
+        }
+        if self.page == Page::Wifi {
+            return (102. + 38. * self.row_count().min(12) as f32).max(HEIGHT);
+        }
+        HEIGHT
+    }
+    fn locked(&self) -> bool {
+        self.state.bluetooth == Some(true) && self.state.guard != input::Guard::Safe
+    }
+    fn scanning(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.scanning)
     }
     fn busy(&self) -> bool {
         self.pending.is_some()
@@ -193,6 +221,8 @@ impl MenuBar {
         c.focus = None;
         let page = c.page;
         let writing = job.writes();
+        let scanning = matches!(job, Job::Scan);
+        let owner = hwnd.0 as isize;
         let Some(permit) = Permit::acquire(writing) else {
             c.fault = Some(Fault::Unavailable);
             return;
@@ -201,7 +231,7 @@ impl MenuBar {
         // Arm delivery before dispatch so a timer failure cannot start a write
         // for which the user will never see the result.
         // SAFETY: Alive on this thread. Timer exists only while the job is pending.
-        if unsafe { SetTimer(Some(hwnd), TIMER, 80, None) } == 0 {
+        if unsafe { SetTimer(Some(hwnd), TIMER, 450, None) } == 0 {
             c.fault = Some(Fault::Unavailable);
             return;
         }
@@ -209,6 +239,7 @@ impl MenuBar {
             rx,
             started: Instant::now(),
             writing,
+            scanning,
         });
         let spawn = std::thread::Builder::new()
             .name("muelle-control".into())
@@ -220,11 +251,22 @@ impl MenuBar {
                 } else {
                     (Snapshot::default(), Some(Fault::Unavailable))
                 };
+                drop(permit);
+                if tx.send(reply).is_ok() {
+                    // SAFETY: Scalar wakeup only. The receiver, owned by the
+                    // current page, decides whether a result still exists.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(HWND(owner as *mut _)),
+                            READY,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                }
                 if ok {
                     unsafe { CoUninitialize() };
                 }
-                drop(permit);
-                let _ = tx.send(reply);
             });
         if spawn.is_err() {
             c.stop(hwnd);
@@ -233,6 +275,9 @@ impl MenuBar {
     }
     fn center_page(&mut self, page: Page) {
         let c = &mut self.center;
+        c.form = None;
+        c.rescan = page == Page::Wifi;
+        c.wheel = 0;
         c.page = page;
         c.offset = 0;
         c.state = Snapshot::default();
@@ -241,6 +286,7 @@ impl MenuBar {
     pub(super) fn center_update(&mut self) {
         if self.panel == Some(Island::Center)
             && self.panel_exit.is_none()
+            && self.center.form.is_none()
             && !self.center.busy()
             && matches!(
                 self.center.page,
@@ -270,18 +316,23 @@ impl MenuBar {
                     {
                         let snapshot = watch.snapshot();
                         for peer in &mut state.peers {
-                            if peer.connected == Some(true)
-                                && peer.battery.is_none()
-                                && let Some(device) = snapshot
-                                    .devices
-                                    .iter()
-                                    .find(|d| !d.conflicting && d.id == peer.container)
+                            if let Some(device) = snapshot
+                                .devices
+                                .iter()
+                                .find(|d| !d.conflicting && d.id == peer.container)
                             {
-                                peer.battery = device.percent;
+                                peer.connected = Some(true);
+                                peer.battery = peer.battery.or(device.percent);
                             }
                         }
                     }
-                    c.state = state;
+                    if !(p.scanning
+                        && fault.is_some()
+                        && !c.state.networks.is_empty()
+                        && fault != Some(Fault::Location))
+                    {
+                        c.state = state;
+                    }
                     c.fault = fault;
                 }
                 Err(TryRecvError::Disconnected) => c.fault = Some(Fault::Unavailable),
@@ -299,10 +350,29 @@ impl MenuBar {
         c.stop(hwnd);
         c.dirty = true;
         c.focus = None;
-        if c.offset >= c.row_count() {
-            c.offset = 0
+        c.offset = c.offset.min(c.row_count().saturating_sub(c.capacity));
+        let scan = std::mem::take(&mut c.rescan)
+            && c.page == Page::Wifi
+            && c.state.wifi != Some(false)
+            && !matches!(c.fault, Some(Fault::Location | Fault::Permission));
+        if scan {
+            self.center_job(Job::Scan)
         }
-        self.refresh(gfx)
+        self.repaint_center(gfx)
+    }
+    // Reuse the live bar snapshot when typing or receiving a hardware reply.
+    // Avoid unrelated provider scans or changing the current origin.
+    fn repaint_center(&mut self, gfx: &Gfx) -> Result<()> {
+        self.center.dirty = true;
+        if let Some(look) = self
+            .look
+            .clone()
+            .filter(|l| l.panel == Some(Island::Center))
+        {
+            self.apply_look(gfx, look)
+        } else {
+            self.refresh(gfx)
+        }
     }
     pub(crate) fn open_center(&mut self, gfx: &Gfx, page: Page) -> Result<()> {
         if self.holds_notice() {
@@ -325,11 +395,7 @@ impl MenuBar {
         };
         self.keyboard = None;
         self.dismiss_island(gfx)?;
-        if target == "ms-availablenetworks:" {
-            launcher::open_network_list_from(origin);
-        } else {
-            let _ = launcher::open_from(target, origin);
-        }
+        let _ = launcher::open_from(target, origin);
         Ok(())
     }
     pub(super) fn center_action(&mut self, gfx: &Gfx, cmd: Command, x: f32) -> Result<()> {
@@ -340,7 +406,13 @@ impl MenuBar {
         if self.center.writing() && !matches!(cmd, Command::System(_)) {
             return Ok(());
         }
-        if self.center.busy() && !matches!(cmd, Command::Go(_) | Command::System(_)) {
+        if self.center.scanning() && cmd == Command::Refresh {
+            return Ok(());
+        }
+        if self.center.busy()
+            && !self.center.scanning()
+            && !matches!(cmd, Command::Go(_) | Command::System(_))
+        {
             return Ok(());
         }
         if !self.center.accept_switch(cmd, Instant::now()) {
@@ -356,6 +428,20 @@ impl MenuBar {
             } else {
                 Job::Read
             }),
+            Command::Scroll(delta) => {
+                let c = &mut self.center;
+                c.wheel += i32::from(delta);
+                let steps = c.wheel / 120;
+                c.wheel %= 120;
+                if steps == 0 {
+                    return Ok(());
+                }
+                c.pressed = None;
+                c.offset = c
+                    .offset
+                    .saturating_add_signed(-steps as isize)
+                    .min(c.row_count().saturating_sub(c.capacity));
+            }
             Command::Previous | Command::Next => {
                 let n = self.center.capacity.max(1);
                 self.center.pressed = None;
@@ -372,16 +458,14 @@ impl MenuBar {
                 } else {
                     self.center.state.bluetooth
                 };
-                let Some(on) = current else {
-                    return self.center_settings(
-                        gfx,
-                        if wifi {
-                            "ms-settings:network-wifi"
-                        } else {
-                            "ms-settings:bluetooth"
-                        },
-                    );
-                };
+                let Some(on) = current else { return Ok(()) };
+                if !wifi && self.center.locked() {
+                    self.center_job(Job::Read);
+                    return self.repaint_center(gfx);
+                }
+                if wifi && !on && self.center.page == Page::Wifi {
+                    self.center.rescan = true
+                }
                 // Start access requests only from explicit user input, on the UI apartment.
                 match Radio::RequestAccessAsync() {
                     Ok(op) => self.center_job(Job::Radio(wifi, !on, op)),
@@ -390,10 +474,36 @@ impl MenuBar {
             }
             Command::Network(i) => {
                 if let Some(n) = self.center.state.networks.get(i).cloned() {
-                    if !n.connected && !n.can_join() {
-                        return self.center_settings(gfx, "ms-availablenetworks:");
+                    use wlan::Access;
+                    match n.access() {
+                        Access::Saved | Access::Open => {
+                            self.center_job(Job::Network(n, None, false))
+                        }
+                        Access::Personal => {
+                            self.center.stop(self.hwnd);
+                            self.center.form = Some(password::Form::new(n));
+                            self.center.fault = None;
+                            self.focus_music();
+                        }
+                        Access::Other => self.center.fault = Some(Fault::Unsupported),
                     }
-                    self.center_job(Job::Network(n));
+                }
+            }
+            Command::Cancel => {
+                self.center.form = None;
+                self.center.fault = None;
+            }
+            Command::Field => self.focus_music(),
+            Command::Remember => {
+                if let Some(f) = &mut self.center.form {
+                    f.remember = !f.remember
+                }
+            }
+            Command::Submit => {
+                if self.center.form.as_ref().is_some_and(password::Form::valid)
+                    && let Some(f) = self.center.form.take()
+                {
+                    self.center_job(Job::Network(f.target, Some(f.password), f.remember))
                 }
             }
             Command::Device(i) => {
@@ -413,7 +523,7 @@ impl MenuBar {
                 }
             }
             Command::Level(_) | Command::LevelAt => {
-                if let Some(level) = self.center.state.brightness {
+                if let Some(level) = self.center.state.brightness.clone() {
                     let v = if let Command::Level(step) = cmd {
                         (i16::from(level.percent) + step).clamp(0, 100) as u8
                     } else {
@@ -427,9 +537,48 @@ impl MenuBar {
                 }
             }
         }
-        self.refresh(gfx)
+        self.repaint_center(gfx)
+    }
+    pub(super) fn center_char(&mut self, gfx: &Gfx, unit: u16) -> Result<()> {
+        if self.panel_exit.is_none()
+            && let Some(form) = &mut self.center.form
+            && form.edit(self.hwnd, unit)
+        {
+            self.center.focus = None;
+            self.repaint_center(gfx)?;
+        }
+        Ok(())
     }
     pub(super) fn center_key(&mut self, gfx: &Gfx, key: u16, repeated: bool) -> Result<()> {
+        if self.center.form.is_some() {
+            if key == 0x1b {
+                return self.center_action(gfx, Command::Cancel, 0.);
+            }
+            if key == 13 && !repeated {
+                let command = self
+                    .center
+                    .focus
+                    .and_then(|i| {
+                        self.island_hits
+                            .iter()
+                            .filter(|hit| matches!(hit.action, IslandAction::Center(_)))
+                            .nth(i)
+                    })
+                    .and_then(|hit| {
+                        if let IslandAction::Center(v) = hit.action {
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    })
+                    .filter(|v| *v != Command::Field)
+                    .unwrap_or(Command::Submit);
+                return self.center_action(gfx, command, 0.);
+            }
+            if key != 9 {
+                return Ok(());
+            }
+        }
         if key == 0x1b {
             return self.dismiss_island(gfx);
         }
@@ -487,7 +636,7 @@ impl MenuBar {
 }
 impl Center {
     pub(super) fn paged(&self) -> bool {
-        self.row_count() > self.capacity.max(1)
+        self.form.is_none() && self.row_count() > self.capacity.max(1)
     }
     fn row_count(&self) -> usize {
         match self.page {
@@ -502,7 +651,7 @@ fn page_offset(current: usize, len: usize, capacity: usize, next: bool) -> usize
     if !next {
         current.saturating_sub(capacity)
     } else if current.saturating_add(capacity) < len {
-        current + capacity
+        (current + capacity).min(len.saturating_sub(capacity))
     } else {
         current
     }
@@ -513,7 +662,7 @@ mod tests {
     #[test]
     fn paging_keeps_last_row_and_never_wraps() {
         assert_eq!(page_offset(0, 6, 6, true), 0);
-        assert_eq!(page_offset(0, 7, 6, true), 6);
+        assert_eq!(page_offset(0, 7, 6, true), 1);
         assert_eq!(page_offset(6, 7, 6, true), 6);
         assert_eq!(page_offset(0, 7, 6, false), 0);
     }
@@ -530,6 +679,25 @@ mod tests {
         assert!(c.accept_switch(Command::Network(3), t));
         assert!(!c.accept_switch(Command::Network(0), t + Duration::from_millis(150)));
         assert!(c.accept_switch(Command::Go(Page::Home), t));
+    }
+    #[test]
+    fn guard_blocks_disabling_but_never_enabling() {
+        let mut c = Center::default();
+        for reason in [
+            input::Guard::Keyboard,
+            input::Guard::Pointer,
+            input::Guard::Both,
+            input::Guard::Unknown,
+        ] {
+            c.state.guard = reason;
+            c.state.bluetooth = Some(true);
+            assert!(c.locked());
+            c.state.bluetooth = Some(false);
+            assert!(!c.locked());
+        }
+        c.state.guard = input::Guard::Safe;
+        c.state.bluetooth = Some(true);
+        assert!(!c.locked());
     }
     #[test]
     fn only_one_outstanding_hardware_write() {
@@ -557,6 +725,69 @@ mod native {
             DispatcherQueueOptions,
         },
     };
+    struct TestOle;
+    impl TestOle {
+        fn init() -> Result<Self> {
+            // SAFETY: Mirror the production STA initialization for the bar's
+            // drop target. COM is balanced after all UI objects have dropped.
+            unsafe {
+                windows::Win32::System::Ole::OleInitialize(None)?;
+            }
+            Ok(Self)
+        }
+    }
+    impl Drop for TestOle {
+        fn drop(&mut self) {
+            // SAFETY: Created only after a successful OleInitialize.
+            unsafe { windows::Win32::System::Ole::OleUninitialize() }
+        }
+    }
+    #[test]
+    #[ignore = "Opt-in Wi-Fi enumeration in a hidden bar: one broadcast scan, no connection changes"]
+    fn native_center_wifi_scan() -> Result<()> {
+        // SAFETY: Composition, window and queue are scoped to this test STA.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let _ole = TestOle::init()?;
+        let gfx = Gfx::new()?;
+        let mut bar = MenuBar::create(&gfx, false, true, MenuBarWidgets::default())?;
+        bar.set_visible(false)?;
+        bar.audio = None;
+        bar.bluetooth = None;
+        let mut look = bar.look.clone().context("initial look")?;
+        look.panel = Some(Island::Center);
+        bar.center.anchor = Some(Action::Network);
+        bar.center_page(Page::Wifi);
+        bar.apply_look(&gfx, look)?;
+        let started = Instant::now();
+        let mut cached = None;
+        while bar.center.busy() && started.elapsed() < Duration::from_secs(9) {
+            std::thread::sleep(Duration::from_millis(25));
+            bar.center_timer(&gfx, bar.hwnd)?;
+            if bar.center.scanning() && cached.is_none() {
+                cached = Some(bar.center.row_count());
+            }
+        }
+        let visible = bar
+            .island_hits
+            .iter()
+            .filter(|h| matches!(h.action, IslandAction::Center(Command::Network(_))))
+            .count();
+        println!(
+            "cache={cached:?}, scanned={}, visible={visible}, elapsed={:?}, status={:?}",
+            bar.center.row_count(),
+            started.elapsed(),
+            bar.center.fault
+        );
+        assert!(!bar.center.busy());
+        assert_eq!(visible, bar.center.capacity.min(bar.center.row_count()));
+        Ok(())
+    }
     #[test]
     #[ignore = "Windows Composition. Hidden bar and synthetic devices only"]
     fn native_center_layout_and_input() -> Result<()> {
@@ -568,6 +799,7 @@ mod native {
                 apartmentType: DQTAT_COM_STA,
             })?
         };
+        let _ole = TestOle::init()?;
         let gfx = Gfx::new()?;
         let mut bar = MenuBar::create(&gfx, false, true, MenuBarWidgets::default())?;
         bar.set_visible(false)?;
@@ -615,7 +847,7 @@ mod native {
                 c.state.wifi = Some(true);
                 c.state.bluetooth = Some(true);
                 c.state.brightness = Some(service::sample_level());
-                for i in 0..9 {
+                for i in 0..17 {
                     c.state.networks.push(wlan::fixture(i == 0));
                     c.state.peers.push(service::Peer {
                         container: String::new(),
@@ -649,7 +881,7 @@ mod native {
                         *l >= bar.panel_span.left - 1.
                             && *r <= bar.panel_span.right + 1.
                             && *t >= top - 2.
-                            && *b <= top + scale * HEIGHT + 2.,
+                            && *b <= top + scale * bar.center.height() + 2.,
                         "outside {page:?} {cmd:?}"
                     );
                 }
@@ -679,6 +911,43 @@ mod native {
                         assert_eq!(bar.center.pressed, Some(Command::Network(0)));
                         bar.center.stop(bar.hwnd);
                         assert!(bar.center.pressed.is_none());
+                        // Verify that the last row remains reachable, then exercise
+                        // real form input with a synthetic SSID. Never submit a job.
+                        bar.center_action(&gfx, Command::Scroll(-120), 0.)?;
+                        assert_eq!(bar.center.offset, 1);
+                        bar.center_action(&gfx, Command::Scroll(-3600), 0.)?;
+                        assert!(bar.island_hits.iter().any(|h| matches!(
+                            h.action,
+                            IslandAction::Center(Command::Network(16))
+                        )));
+                        bar.center.last_switch = None;
+                        bar.center_action(&gfx, Command::Network(16), 0.)?;
+                        assert!(bar.center.form.is_some());
+                        assert!(!bar.island_hits.iter().any(|h| matches!(
+                            h.action,
+                            IslandAction::Center(Command::System(_) | Command::Submit)
+                        )));
+                        for u in "1234567&".encode_utf16() {
+                            bar.center_char(&gfx, u)?;
+                        }
+                        assert!(
+                            bar.island_hits
+                                .iter()
+                                .any(|h| matches!(h.action, IslandAction::Center(Command::Submit)))
+                        );
+                        bar.center_char(&gfx, 8)?;
+                        assert!(
+                            !bar.island_hits
+                                .iter()
+                                .any(|h| matches!(h.action, IslandAction::Center(Command::Submit)))
+                        );
+                        bar.center_key(&gfx, 0x1b, false)?;
+                        assert!(
+                            bar.center.form.is_none()
+                                && bar.center.pending.is_none()
+                                && bar.panel == Some(Island::Center)
+                        );
+                        bar.center.offset = 0;
                         bar.center.state.networks.clear();
                         bar.center.fault = Some(Fault::Location);
                         bar.center.dirty = true;
@@ -706,6 +975,56 @@ mod native {
                 && bar.center.pending.is_none()
                 && bar.center.state.peers.is_empty()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    #[test]
+    #[ignore = "Read-only local hardware diagnostic. No identifiers, no active scans or writes."]
+    fn native_center_readonly() -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut jobs = vec![
+            (Page::Home, POINT::default()),
+            (Page::Bluetooth, POINT::default()),
+            (Page::Wifi, POINT::default()),
+        ];
+        jobs.extend(muelle_shell::system::monitor_rects().into_iter().map(|r| {
+            (
+                Page::Display,
+                POINT {
+                    x: r.left + 4,
+                    y: r.top + 4,
+                },
+            )
+        }));
+        let count = jobs.len();
+        for (page, point) in jobs {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                // SAFETY: Balance only successful initialization on this diagnostic thread.
+                if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                    return;
+                }
+                let (state, fault) = service::run(page, Job::Read, point);
+                unsafe { CoUninitialize() };
+                let _ = tx.send((page, start.elapsed(), state, fault));
+            });
+        }
+        drop(tx);
+        for _ in 0..count {
+            let (page, elapsed, state, fault) = rx.recv_timeout(Duration::from_secs(8))?;
+            println!(
+                "{page:?} {elapsed:?} guard {:?}, peers {}, networks {}, internal brightness {:?}, {fault:?}",
+                state.guard,
+                state.peers.len(),
+                state.networks.len(),
+                state.brightness.map(|b| b.internal)
+            );
+        }
         Ok(())
     }
 }

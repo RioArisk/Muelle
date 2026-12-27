@@ -1,10 +1,10 @@
 # Muelle · Windows 桌面增强版
 
-基于 [crafter-station/Muelle v0.1.54](https://github.com/crafter-station/Muelle/tree/v0.1.54) 的社区分支。Muelle 为 Windows 提供 macOS 风格的 Dock 和顶部菜单栏。本分支改进了多屏音乐播放、应用启动台，以及切回桌面后菜单栏与 Dock 的显示行为。
+基于 [crafter-station/Muelle](https://github.com/crafter-station/Muelle) 的社区分支。Muelle 为 Windows 提供 macOS 风格的 Dock 和顶部菜单栏。本分支改进了多屏音乐播放、应用启动台，以及切回桌面后菜单栏与 Dock 的显示行为。
 
-**[下载合并补丁](https://raw.githubusercontent.com/RioArisk/Muelle/windows-0.1.54/patches/Muelle-v0.1.54-windows.patch)** · [查看补丁](patches/Muelle-v0.1.54-windows.patch) · [编译运行](#编译运行) · [验证改动](#验证改动) · [上游说明](https://github.com/crafter-station/Muelle/blob/v0.1.54/README.md)
+**[下载合并补丁](https://raw.githubusercontent.com/RioArisk/Muelle/main/patches/Muelle-windows.patch)** · [查看补丁](patches/Muelle-windows.patch) · [编译运行](#编译运行) · [验证改动](#验证改动) · [上游说明](https://github.com/crafter-station/Muelle/blob/main/README.md)
 
-> 默认分支 `windows-0.1.54` 已包含全部改动，克隆后可以直接编译。合并补丁适用于上游原版 `v0.1.54`。如果已经使用本分支，请跳过补丁步骤。
+> 默认分支 `main` 已包含全部改动，可直接编译。当前补丁对应的上游提交见 [patches/UPSTREAM](patches/UPSTREAM)。使用官方 `v0.1.54` 的用户请前往 [旧版分支](https://github.com/RioArisk/Muelle/tree/windows-0.1.54)。
 
 ## 三组改动
 
@@ -31,41 +31,56 @@ Windows 显示桌面时，游戏窗口可能仍有“可见”标记，只是排
 
 ## 编译运行
 
-在 Windows 10 1903 或更新版本、Windows 11 上，准备 Git、Rust stable（MSVC 工具链）和 Visual Studio C++ Build Tools（含 Windows SDK）。以下命令在 PowerShell 中运行。
+准备 Windows 10 1903 或更新版本、Windows 11、Git、PowerShell 7.2+、Rust stable（MSVC）、Visual Studio C++ Build Tools、Windows SDK、Node.js 24 和 pnpm 11。运行设置界面需要 WebView2。
 
 ```powershell
-git clone --branch windows-0.1.54 --single-branch https://github.com/RioArisk/Muelle.git
+git clone https://github.com/RioArisk/Muelle.git
 cd Muelle
-cargo build --release --locked -p muelle -p muelle-hook
+pwsh -NoProfile -File .\scripts\Sync-Upstream.ps1 -BuildOnly
 ```
 
-默认输出为 `target\release\muelle.exe` 和 `target\release\muelle_hook.dll`。将两者放在同一目录。上述命令构建 Dock 和窗口动画组件。需要设置应用时，另装 Node.js 和 pnpm，参考[设置应用构建说明](https://github.com/crafter-station/Muelle/blob/v0.1.54/README.md#run-settings)。
+脚本安装锁定的前端依赖，测试并构建设置界面，编译 Rust 正式版，最后检查三组增强功能的回归用例。默认输出在 `target\release`，包括 `muelle.exe`、`muelle_hook.dll` 和 `muelle-settings.exe`。如果设置了 `CARGO_TARGET_DIR`，请到对应目录的 `release` 子目录查找。
 
-先退出正在运行的 Muelle，再启动新版本。运行期间 Muelle 会隐藏 Windows 任务栏。
+运行前先退出旧版 Muelle，三个文件应放在同一目录。启动 `muelle.exe` 后，Muelle 会隐藏 Windows 任务栏。退出时运行 `.\muelle.exe --quit`，如任务栏未恢复，可运行 `.\muelle.exe --restore`。
+
+## 跟随官方更新
+
+[同步脚本](scripts/Sync-Upstream.ps1) 跟踪官方 `main`，可能早于正式发行版。脚本按需运行，不注册定时任务，也不替换正在使用的程序。首次提交前请配置好 Git 用户名和提交邮箱。
+
+| PowerShell 命令 | 行为 |
+| --- | --- |
+| `./scripts/Sync-Upstream.ps1 -CheckOnly` | 获取两边的远程分支，列出尚未合并的官方提交，不修改工作区 |
+| `./scripts/Sync-Upstream.ps1` | 先快进到 Fork 的最新版本，有上游变更时合并、刷新源码补丁、编译和测试，成功后在本地提交 |
+| `./scripts/Sync-Upstream.ps1 -Publish` | 完成同步和构建检查后，将本地 `main` 推送到 `RioArisk/Muelle`，需要仓库写权限 |
+| `./scripts/Sync-Upstream.ps1 -BuildOnly` | 仅编译和验证当前源码，不合并、不推送 |
+
+同步前请提交或暂存到 Git stash。若首页冲突，脚本保留本分支的中文 README。其他冲突将停止同步。可以用 `git merge --abort` 取消，或解决冲突并执行 `git add` 后，运行以下命令。请逐步检查每条命令的结果。
 
 ```powershell
-.\target\release\muelle.exe
+./scripts/Sync-Upstream.ps1 -RefreshPatch MERGE_HEAD
+./scripts/Sync-Upstream.ps1 -BuildOnly
+git diff --cached --stat
+git commit
 ```
 
-退出时运行 `.\target\release\muelle.exe --quit`。如 Windows 任务栏没有恢复，可在退出后运行 `.\target\release\muelle.exe --restore`。
+**保留自编译版**时，建议在设置中关闭自动安装更新。应用内更新沿用上游发行渠道，安装官方包会替换本地增强版。需要更新时请重新构建本分支。
 
-## 将合并补丁应用到官方源码
+## 使用单一源码补丁
 
-补丁基线为 [v0.1.54 · e6c86d7](https://github.com/crafter-station/Muelle/commit/e6c86d7c6eb3bdf0b6363ac5aef74e772469db79)。补丁包含三组源码改动和回归测试，保留了早期桌面恢复修复及后续窗口层级修正。其他上游版本请先检查兼容性。
+如果只需要移植这三组改动，可在本分支的仓库根目录执行以下命令。它们会新建一个干净的工作树，基于补丁指定的上游提交检验并应用改动。默认分支本身已经包含增强功能，无需重复应用。
 
 ```powershell
-git clone --branch v0.1.54 --single-branch https://github.com/crafter-station/Muelle.git Muelle-base
-cd Muelle-base
-git switch -c windows-desktop
-$patch = Join-Path $PWD 'Muelle-v0.1.54-windows.patch'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/RioArisk/Muelle/windows-0.1.54/patches/Muelle-v0.1.54-windows.patch' -OutFile $patch
-git apply --check $patch
-if ($LASTEXITCODE -ne 0) { throw '补丁与当前源码不匹配，请检查版本和本地改动。' }
-git apply $patch
-git diff --stat
+$base = (Get-Content .\patches\UPSTREAM -Raw).Trim()
+$patch = (Resolve-Path .\patches\Muelle-windows.patch).Path
+git worktree add --detach ..\Muelle-base $base
+if ($LASTEXITCODE) { throw '无法创建工作树' }
+git -C ..\Muelle-base apply --check $patch
+if ($LASTEXITCODE) { throw '请检查上游版本和补丁是否匹配' }
+git -C ..\Muelle-base apply $patch
+git -C ..\Muelle-base diff --stat
 ```
 
-应用成功后，按上面的编译命令构建。如需撤销，先执行 `git apply --reverse --check $patch`，检查通过后再执行 `git apply --reverse $patch`。
+补丁包含 Dock、搜索和 Windows 窗口管理的 Rust 代码及回归测试。撤销前请先检查 `git -C ..\Muelle-base apply --reverse --check $patch`，通过后移除 `--check` 再运行。
 
 ## 验证改动
 

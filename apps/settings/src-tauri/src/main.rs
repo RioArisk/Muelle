@@ -7,9 +7,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop_date;
 mod diagnostics;
 mod mascot_gallery;
 mod mascot_maker;
+mod mascot_reference;
 mod navigation;
 mod search;
 mod wallpapers;
@@ -282,6 +284,13 @@ async fn wallpaper_preview(window: tauri::WebviewWindow) -> Option<String> {
 /// A picture as a data URI, which the window may show.
 fn data_uri(image: muelle_shell::icons::IconImage) -> Option<String> {
     use base64::Engine;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png(image)?)
+    ))
+}
+
+fn png(image: muelle_shell::icons::IconImage) -> Option<Vec<u8>> {
     let mut rgba = image.bgra;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         // The pixels are premultiplied; PNG keeps straight color and alpha.
@@ -296,15 +305,12 @@ fn data_uri(image: muelle_shell::icons::IconImage) -> Option<String> {
     }
     let mut bytes = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = ::png::Encoder::new(&mut bytes, image.width, image.height);
+        encoder.set_color(::png::ColorType::Rgba);
+        encoder.set_depth(::png::BitDepth::Eight);
         encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
     }
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    Some(bytes)
 }
 
 /// Asks for a picture for the menu bar's icon and keeps a copy of it, whose
@@ -522,6 +528,9 @@ fn main() {
             pick_clock_target,
             pick_menu_icon,
             menu_icon_preview,
+            desktop_date::desktop_date_preview,
+            desktop_date::pick_date_font,
+            desktop_date::date_fonts,
             mascot_maker::mascot_makers,
             mascot_maker::create_mascot,
             mascot_maker::cancel_mascot,

@@ -1,5 +1,5 @@
 diff --git a/apps/dock/build.rs b/apps/dock/build.rs
-index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..a8f258b544d77f6e8b6c1420b403791a2a35d3a5 100644
+index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..de7305e7094bca7e4ffa4196eb79b652bc1d5f28 100644
 --- a/apps/dock/build.rs
 +++ b/apps/dock/build.rs
 @@ -48,7 +48,10 @@ fn main() {
@@ -9,16 +9,16 @@ index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..a8f258b544d77f6e8b6c1420b403791a
 -    resources.set("FileDescription", "Muelle dock");
 +    resources.set(
 +        "FileDescription",
-+        "Muelle dock (local display visibility + Launchpad + media fix 4)",
++        "Muelle dock (RioArisk Windows desktop edition)",
 +    );
      // Complete publisher details: unsigned programs with blank ones are what
      // antivirus heuristics distrust most (issue #82).
      resources.set("CompanyName", "Muelle");
 diff --git a/apps/dock/src/app.rs b/apps/dock/src/app.rs
-index db8c9bd29c6c90eb21ffb6be45ccbd0efb4206b2..4a01640bae33d0f07a1436334f9b0884ebb162bb 100644
+index d56bba9e06b2a167cb267ea5d94fb93dea698645..bb641a9cfe3d0e9c006219634f61f0f263761f5d 100644
 --- a/apps/dock/src/app.rs
 +++ b/apps/dock/src/app.rs
-@@ -354,6 +354,8 @@ const DOCK_ACCESSORIES_TIMER: usize = 34;
+@@ -359,6 +359,8 @@ const DOCK_ACCESSORIES_TIMER: usize = 34;
  const DOCK_QUOTE_TIMER: usize = 35;
  /// The minutes left to concentrate; only while there is a session.
  const FOCUS_TIMER: usize = 36;
@@ -348,7 +348,7 @@ index f3eda76d3377dec4d8612a4607d64233accfd10a..3b8131927515cfba42ed4dfc34a722d0
 +    }
 +}
 diff --git a/apps/dock/src/app/events.rs b/apps/dock/src/app/events.rs
-index 52e8938538ad9043e8839d929e501b68e9014932..d5d14c134513efb10c939b6fa2cdd4c7c645a627 100644
+index a5a04ee9418dead25e94a5dbfcfbe7047a8b039d..c3d8c75e5a8729de95323a6d38aeb90fde7a6301 100644
 --- a/apps/dock/src/app/events.rs
 +++ b/apps/dock/src/app/events.rs
 @@ -93,6 +93,17 @@ pub(super) unsafe extern "system" fn on_win_event(
@@ -369,7 +369,7 @@ index 52e8938538ad9043e8839d929e501b68e9014932..d5d14c134513efb10c939b6fa2cdd4c7
      if event == EVENT_SYSTEM_MINIMIZESTART {
          with_app("minimizar", |app| app.on_minimize_start(hwnd.0 as isize));
      } else if event == EVENT_SYSTEM_MINIMIZEEND {
-@@ -1177,6 +1188,13 @@ pub(super) unsafe extern "system" fn wndproc(
+@@ -1214,6 +1225,13 @@ pub(super) unsafe extern "system" fn wndproc(
          WM_TIMER if w.0 == SWITCHER_TIMER => {
              with_app("Alt+Tab", App::check_task_switcher);
          }
@@ -384,7 +384,7 @@ index 52e8938538ad9043e8839d929e501b68e9014932..d5d14c134513efb10c939b6fa2cdd4c7
              with_app("pantalla completa", App::update_fullscreen);
          }
 diff --git a/apps/dock/src/app/mirrors.rs b/apps/dock/src/app/mirrors.rs
-index c6faf180999a4783c501977dd825c9daf97d7e08..c5b7a97fc759f4d1cdb9bbf40b265fc6ff51a8f8 100644
+index 418362ef4e5e6906c33ef8838496d3826f32e337..844cb364d8d28121c73128d17dd0a1832ab8e706 100644
 --- a/apps/dock/src/app/mirrors.rs
 +++ b/apps/dock/src/app/mirrors.rs
 @@ -153,7 +153,11 @@ impl DockMirror {
@@ -400,7 +400,7 @@ index c6faf180999a4783c501977dd825c9daf97d7e08..c5b7a97fc759f4d1cdb9bbf40b265fc6
          Ok(Self {
              screen,
              visual,
-@@ -771,6 +775,75 @@ impl App {
+@@ -773,6 +777,75 @@ impl App {
  mod tests {
      use super::*;
  
@@ -477,12 +477,12 @@ index c6faf180999a4783c501977dd825c9daf97d7e08..c5b7a97fc759f4d1cdb9bbf40b265fc6
      fn mirror_visual_window_is_click_through_across_processes() -> Result<()> {
          use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
 diff --git a/apps/dock/src/app/preferences.rs b/apps/dock/src/app/preferences.rs
-index 3afc04e019ef1cec9eb2c23835f44e462508594b..8d41113a2be9fd4d17c0d2e80717f4d723681fe3 100644
+index 254cd62e17c7c2c2875cbab3cf96986855f94106..1d36cc22d9c6aa046cf07f5c7c297a49c0448620 100644
 --- a/apps/dock/src/app/preferences.rs
 +++ b/apps/dock/src/app/preferences.rs
-@@ -241,7 +241,9 @@ impl App {
-                 return Ok(());
-             }
+@@ -246,7 +246,9 @@ impl App {
+             self.desktop_date_changed();
+             return Ok(());
          }
 -        if config.start_icon != self.config.start_icon {
 +        if config.start_icon != self.config.start_icon
@@ -491,7 +491,7 @@ index 3afc04e019ef1cec9eb2c23835f44e462508594b..8d41113a2be9fd4d17c0d2e80717f4d7
              self.redraw_start();
          }
          // Slider input affects the Dock alone. Reconfiguring and redrawing the
-@@ -490,7 +492,7 @@ impl App {
+@@ -495,7 +497,7 @@ impl App {
                  })
                  .and_then(|()| {
                      let covered = primary_monitor()
@@ -501,7 +501,7 @@ index 3afc04e019ef1cec9eb2c23835f44e462508594b..8d41113a2be9fd4d17c0d2e80717f4d7
                  })
                  .and_then(|()| {
 diff --git a/apps/dock/src/app/visibility.rs b/apps/dock/src/app/visibility.rs
-index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83bef4e6e531 100644
+index 0c8be50ea43582feeec15940151180127dd08346..95fab76eb33577681dab4c32fd25c271bfbeed12 100644
 --- a/apps/dock/src/app/visibility.rs
 +++ b/apps/dock/src/app/visibility.rs
 @@ -16,7 +16,10 @@ use windows::{
@@ -657,10 +657,10 @@ index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83be
 +        self.render()
 +    }
 +
-     pub(super) fn update_fullscreen(&mut self) -> Result<()> {
-         if self.flush_display_apps() {
-             self.refresh()?;
-@@ -720,12 +787,9 @@ impl App {
+     /// Desktop icons stay clear of an Intelligent menu bar and Dock, which show
+     /// over the desktop without reserving their strips.
+     pub(super) fn sync_desktop_icons(&self) {
+@@ -743,12 +810,9 @@ impl App {
          let Some(monitor) = primary_monitor() else {
              return Ok(());
          };
@@ -676,8 +676,8 @@ index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83be
          self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
          let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
          let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
-@@ -787,12 +851,12 @@ impl App {
-         }
+@@ -811,12 +875,12 @@ impl App {
+         self.sync_desktop_icons();
          // Windows sometimes omits the shell event when a full-screen app
          // closes or switches desktops. Poll only while our UI is hidden.
 -        // SAFETY: `self.input` is a live window on this UI thread.
@@ -694,7 +694,7 @@ index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83be
                  SetTimer(
                      Some(self.input),
                      FULLSCREEN_TIMER,
-@@ -842,10 +906,7 @@ impl App {
+@@ -866,10 +930,7 @@ impl App {
                  stage.scene.set_shimmer_visible(self.dock_on_screen())?;
              }
          }
@@ -706,7 +706,7 @@ index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83be
              // SAFETY: This UI thread owns the timer.
              unsafe {
                  let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
-@@ -867,8 +928,7 @@ impl App {
+@@ -891,8 +952,7 @@ impl App {
          let Some(monitor) = primary_monitor() else {
              return;
          };
@@ -717,10 +717,10 @@ index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83be
      }
  
 diff --git a/apps/dock/src/app/visibility/tests.rs b/apps/dock/src/app/visibility/tests.rs
-index ef9261bcf12c43a9e2fc806121fadc888032d749..229f880911ef6443eb5e97be09d3c1958698dec7 100644
+index 01486f635319de668ed2b23a284dd8c5f92d971a..3551940ea92f30fad6274dbb002484fb057f67bd 100644
 --- a/apps/dock/src/app/visibility/tests.rs
 +++ b/apps/dock/src/app/visibility/tests.rs
-@@ -385,6 +385,58 @@ fn native_single_monitor_hiding_keeps_an_independent_reveal_observer() -> Result
+@@ -388,6 +388,58 @@ fn native_single_monitor_hiding_keeps_an_independent_reveal_observer() -> Result
      Ok(())
  }
  
@@ -895,7 +895,7 @@ index 1c45d236c8ae7726fc8fdc5444f2602a1b757a71..52319c3c48ba1637884c1b0dd580e481
      pub fn test_snapshot(track: Track) -> Self {
          let (wake, _inbox) = mpsc::sync_channel(1);
 diff --git a/apps/dock/src/menubar/island_tests.rs b/apps/dock/src/menubar/island_tests.rs
-index 604a542661a4a4c6f1407c8445f5288434bfaa37..338ba96ced246084b1d428a45101542bd1532300 100644
+index c283bf8e79f7be1a20c4219faab8b9cf26cb11d5..956c40a52b20b49e3db9831ef8a83e3074a3e3b5 100644
 --- a/apps/dock/src/menubar/island_tests.rs
 +++ b/apps/dock/src/menubar/island_tests.rs
 @@ -1,5 +1,55 @@
@@ -954,11 +954,24 @@ index 604a542661a4a4c6f1407c8445f5288434bfaa37..338ba96ced246084b1d428a45101542b
  #[test]
  #[ignore = "Native Composition objects only; no visible window, player commands or audio capture"]
  fn native_music_levels_update_existing_bars_without_rebuilding() -> Result<()> {
+@@ -2862,6 +2912,12 @@ fn native_menu_bar_repaint_keeps_topmost_tray_popup_above_bar() -> Result<()> {
+         "setup: tray popup should start above the menu bar"
+     );
+ 
++    bar.restore_on_desktop()?;
++    assert!(
++        is_above(popup.0, bar.hwnd),
++        "desktop recovery must preserve the tray popup"
++    );
++
+     // Routine repaint (e.g. hover leave, clock/system monitor tick, tray refresh)
+     // must not yank the menu bar back above the open tray popup.
+     look.clock = "12:01".to_owned();
 diff --git a/apps/dock/src/menubar/visibility.rs b/apps/dock/src/menubar/visibility.rs
-index eb07e6da6c3754ce4cfc9e22f3daafa0909ef6d1..8f54ebff441107bb6d048d78540527440d3654f1 100644
+index 29a2525b4a9c0de017dee8aedda5704eaa649991..b8a069d5eb7da2c7de9e7e8bf6305a3bd0b191f5 100644
 --- a/apps/dock/src/menubar/visibility.rs
 +++ b/apps/dock/src/menubar/visibility.rs
-@@ -734,6 +734,38 @@ impl MenuBar {
+@@ -838,6 +838,33 @@ impl MenuBar {
          (self.visible && self.reserves()).then_some(self.bounds)
      }
  
@@ -966,7 +979,8 @@ index eb07e6da6c3754ce4cfc9e22f3daafa0909ef6d1..8f54ebff441107bb6d048d7854052744
 +    /// our back. Preserve intentional hiding and avoid re-registering the bar.
 +    pub(crate) fn restore_on_desktop(&mut self) -> Result<()> {
 +        use windows::Win32::UI::WindowsAndMessaging::{
-+            IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
++            GWL_EXSTYLE, GetWindowLongW, IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
++            WS_EX_TOPMOST,
 +        };
 +        if !self.visible || (self.auto_hide && !self.revealed) {
 +            return Ok(());
@@ -976,20 +990,14 @@ index eb07e6da6c3754ce4cfc9e22f3daafa0909ef6d1..8f54ebff441107bb6d048d7854052744
 +            if IsIconic(self.hwnd).as_bool() {
 +                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
 +            }
-+            if !IsWindowVisible(self.hwnd).as_bool() {
-+                // place() skips SHOWWINDOW on a cache hit.
++            // A tray popup must stay above an already topmost bar (#382).
++            // Invalidate the placement cache only when Explorer changed it.
++            if !IsWindowVisible(self.hwnd).as_bool()
++                || (GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) == 0
++            {
 +                self.placed_window = None;
 +                return self.place();
 +            }
-+            SetWindowPos(
-+                self.hwnd,
-+                Some(HWND_TOPMOST),
-+                0,
-+                0,
-+                0,
-+                0,
-+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-+            )?;
 +        }
 +        Ok(())
 +    }
@@ -1354,10 +1362,10 @@ index c6fc144a2b7fbf50fe37969cfe347692843a95a3..e89f99f3454257d1f8e203425200a25e
      fn twelve_pins_take_two_rows_and_the_footer_stays_above_the_dock() {
          let overlap = |a: &Area, b: &Area| {
 diff --git a/crates/muelle-search/src/search.rs b/crates/muelle-search/src/search.rs
-index 590eac72be9e7518fd4a06adc1f0aec2919fe6ae..cfe06bc193ad0a1cd7a15d43170280df2e8da4ad 100644
+index 2774717d4ba8b6a1f608dc4a9c622d0cbaeac512..f4e135b7a3f65f753a0a93fcf6620fee9c83efdc 100644
 --- a/crates/muelle-search/src/search.rs
 +++ b/crates/muelle-search/src/search.rs
-@@ -634,6 +634,34 @@ fn entry_allowed(entry: &Entry, config: &SearchConfig) -> bool {
+@@ -655,6 +655,34 @@ fn entry_allowed(entry: &Entry, config: &SearchConfig) -> bool {
      }
  }
  
@@ -1392,7 +1400,7 @@ index 590eac72be9e7518fd4a06adc1f0aec2919fe6ae..cfe06bc193ad0a1cd7a15d43170280df
  fn category_results(
      text: &str,
      kind: Kind,
-@@ -1064,6 +1092,23 @@ mod tests {
+@@ -1085,6 +1113,23 @@ mod tests {
          assert!(rows.iter().all(|r| r.entry.kind == Kind::File));
      }
  
@@ -1437,10 +1445,10 @@ index f54e457819034ab522ee44a011bacf024b9dbfca..2b8f3240ce987e4afe7921fecef24694
              let apps = Apps::List(apps.len());
              let mut screen = launchpad::screen(width, height, 0, 0, apps, self.page);
 diff --git a/crates/muelle-shell/src/desktop_icons.rs b/crates/muelle-shell/src/desktop_icons.rs
-index 7b9553e5750584dc46a76b6afe961ed75c50677f..c783db972d1c6d104891fa4d7dad5cdc015ba1b9 100644
+index fa98002b50943a347362db078c035bb845e5c09e..ccc5ff5c1e58505ed1dc5aae82995da84d7d0f7f 100644
 --- a/crates/muelle-shell/src/desktop_icons.rs
 +++ b/crates/muelle-shell/src/desktop_icons.rs
-@@ -389,27 +389,34 @@ impl Desktop {
+@@ -843,27 +843,34 @@ impl Desktop {
      }
  }
  
@@ -1506,11 +1514,11 @@ index 8e0c3f3941f4bba1898334788838c981282be5bd..cebf9e221a7143b604730bb7bea016fe
              });
      }
 diff --git a/crates/muelle-shell/src/tracker.rs b/crates/muelle-shell/src/tracker.rs
-index 7b1e1625ef517e4338b2f88efcdd34c77c112335..13badff0ae9f5dc24f099c2a56b640246a7e3f60 100644
+index c52531d4626c3f4c5dfb1bb4960fb27b7786bb28..e67d20acd9692ae9a4eb851e9fa621c588781f99 100644
 --- a/crates/muelle-shell/src/tracker.rs
 +++ b/crates/muelle-shell/src/tracker.rs
-@@ -49,7 +49,8 @@ mod hidden;
- pub use hidden::{has_hidden_main_window, hidden_main_windows};
+@@ -53,7 +53,8 @@ pub use hidden::{has_hidden_main_window, hidden_main_windows};
+ pub use topmost::{clear_topmost, is_topmost};
  
  pub use fullscreen::{
 -    display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,

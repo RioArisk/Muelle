@@ -50,7 +50,7 @@ fn main() {
     resources.set("ProductName", "Muelle");
     resources.set(
         "FileDescription",
-        "Muelle dock (local display visibility + Launchpad + media fix 4)",
+        "Muelle dock (RioArisk Windows desktop edition)",
     );
     // Complete publisher details: unsigned programs with blank ones are what
     // antivirus heuristics distrust most (issue #82).

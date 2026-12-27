@@ -93,6 +93,17 @@ pub(super) unsafe extern "system" fn on_win_event(
     if object != OBJID_WINDOW.0 {
         return;
     }
+    // Win+D can report the desktop before the minimize animation finishes.
+    // Queue independently of the app borrow and the fullscreen polling timer.
+    if event == EVENT_SYSTEM_MINIMIZESTART
+        || (event == EVENT_SYSTEM_FOREGROUND && tracker::is_wallpaper(hwnd))
+    {
+        let dock = main_window();
+        if !dock.is_invalid() {
+            // SAFETY: A single coalesced timer on our own window.
+            unsafe { SetTimer(Some(dock), super::DESKTOP_SETTLED_TIMER, 420, None) };
+        }
+    }
     if event == EVENT_SYSTEM_MINIMIZESTART {
         with_app("minimizar", |app| app.on_minimize_start(hwnd.0 as isize));
     } else if event == EVENT_SYSTEM_MINIMIZEEND {
@@ -1176,6 +1187,13 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_TIMER if w.0 == SWITCHER_TIMER => {
             with_app("Alt+Tab", App::check_task_switcher);
+        }
+        WM_TIMER if w.0 == super::DESKTOP_SETTLED_TIMER => {
+            // SAFETY: This window owns the one-shot timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), super::DESKTOP_SETTLED_TIMER);
+            }
+            with_app("restaurar escritorio", App::desktop_settled);
         }
         WM_TIMER if w.0 == FULLSCREEN_TIMER => {
             with_app("pantalla completa", App::update_fullscreen);

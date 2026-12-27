@@ -49,7 +49,8 @@ mod hidden;
 pub use hidden::{has_hidden_main_window, hidden_main_windows};
 
 pub use fullscreen::{
-    display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
+    DisplayCoverage, WindowStack, display_coverage, display_is_fullscreen,
+    foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

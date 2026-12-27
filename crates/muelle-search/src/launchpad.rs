@@ -160,6 +160,87 @@ impl Screen {
     }
 }
 
+/// Local layout. The upstream section layout stays available for comparison.
+pub const APP_GRID: bool = true;
+
+/// Keep the whole searchable list in display order. Pins are a prefix, not
+/// extra copies that take up space again later on another page.
+pub fn pins_first(apps: &mut [Entry], pins: &[Entry]) {
+    let order: std::collections::HashMap<_, _> = pins
+        .iter()
+        .enumerate()
+        .map(|(i, app)| (app.target.as_str(), i))
+        .collect();
+    apps.sort_by_key(|app| {
+        order
+            .get(app.target.as_str())
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+}
+
+/// One continuous grid, including when the pins alone span multiple pages.
+pub fn app_grid(width: f32, height: f32, pinned: usize, count: usize, page: usize) -> Screen {
+    let columns = (((width - 2.0 * SIDE) / CELL_WIDTH) as usize).clamp(1, MAX_COLUMNS);
+    let bottom = (height - BOTTOM).max(CONTENT_TOP + CELL_HEIGHT);
+    let rows = (((bottom - CONTENT_TOP) / CELL_HEIGHT) as usize).max(1);
+    let capacity = rows * columns;
+    let pages = count.div_ceil(capacity).max(1);
+    let page = page.min(pages - 1);
+    let mut screen = Screen {
+        pages,
+        ..Screen::default()
+    };
+    let bar = SEARCH_WIDTH.min(width);
+    screen.cells.push((
+        Slot::Search,
+        Area {
+            left: (width - bar) / 2.0,
+            top: SEARCH_TOP,
+            width: bar,
+            height: SEARCH_HEIGHT,
+        },
+    ));
+    let left = (width - columns as f32 * CELL_WIDTH) / 2.0;
+    let top = CONTENT_TOP + (bottom - CONTENT_TOP - rows as f32 * CELL_HEIGHT) * 0.5;
+    let first = page * capacity;
+    for i in first..count.min(first + capacity) {
+        let index = i - first;
+        let slot = if i < pinned {
+            Slot::Pinned(i)
+        } else {
+            Slot::App(i)
+        };
+        screen.cells.push((
+            slot,
+            Area {
+                left: left + (index % columns) as f32 * CELL_WIDTH,
+                top: top + (index / columns) as f32 * CELL_HEIGHT,
+                width: CELL_WIDTH,
+                height: CELL_HEIGHT,
+            },
+        ));
+    }
+    if pages > 1 {
+        let dot = 22.0;
+        let visible = pages.min(((width / dot) as usize).clamp(3, 21));
+        let start = page.saturating_sub(visible / 2).min(pages - visible);
+        let from = (width - visible as f32 * dot) / 2.0;
+        for i in 0..visible {
+            screen.cells.push((
+                Slot::Page(start + i),
+                Area {
+                    left: from + i as f32 * dot,
+                    top: bottom + 10.0,
+                    width: dot,
+                    height: dot,
+                },
+            ));
+        }
+    }
+    screen
+}
+
 /// What goes under "All apps".
 #[derive(Clone, Copy)]
 pub enum Apps<'a> {
@@ -519,7 +600,9 @@ pub fn all_apps<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<Entry> 
         .cloned()
         .collect();
     apps.sort_by_key(|e| e.name.to_lowercase());
-    apps.dedup_by(|a, b| a.target.eq_ignore_ascii_case(&b.target));
+    // Aliases for a target can be far apart after the name sort.
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|app| seen.insert(app.target.to_ascii_lowercase()));
     apps
 }
 
@@ -723,6 +806,69 @@ fn newest_first(mut found: Vec<(SystemTime, String)>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_pages_have_every_app_once_even_when_pins_span_pages() {
+        for (w, h) in [
+            (640., 480.),
+            (1280., 720.),
+            (1536., 864.),
+            (1920., 1080.),
+            (2560., 1440.),
+        ] {
+            let mut indices = Vec::new();
+            let pages = app_grid(w, h, 53, 257, 0).pages;
+            for page in 0..pages {
+                let layout = app_grid(w, h, 53, 257, page);
+                assert!(layout.headings.is_empty());
+                assert_eq!(layout.at(w / 2., SEARCH_TOP + 10.), Some(Slot::Search));
+                assert!(layout.area(Slot::Page(page)).is_some());
+                let before = indices.len();
+                for &(slot, area) in &layout.cells {
+                    assert_eq!(
+                        layout.at(area.left + area.width / 2., area.top + area.height / 2.),
+                        Some(slot)
+                    );
+                    assert!(
+                        area.left >= 0.
+                            && area.left + area.width <= w
+                            && area.top + area.height < h
+                    );
+                    match slot {
+                        Slot::Search | Slot::Page(_) => (),
+                        Slot::Pinned(i) if i < 53 => indices.push(i),
+                        Slot::App(i) if i >= 53 => indices.push(i),
+                        _ => panic!("unexpected slot {slot:?}"),
+                    }
+                }
+                assert!(indices.len() > before);
+            }
+            assert_eq!(indices, (0..257).collect::<Vec<_>>());
+        }
+        assert_eq!(app_grid(1280., 720., 0, 0, 5).cells.len(), 1);
+        let small = app_grid(1280., 720., 1, 2, 5);
+        assert_eq!(
+            small.neighbour(Some(Slot::Pinned(0)), 1, 0),
+            Some(Slot::App(1))
+        );
+    }
+
+    #[test]
+    fn grid_pins_keep_order_without_duplicate_targets() {
+        let items = [
+            Entry::new(Kind::App, "Alpha", "a"),
+            Entry::new(Kind::App, "Beta", "b"),
+            Entry::new(Kind::App, "Charlie", "c"),
+            Entry::new(Kind::App, "Duplicate", "A"),
+            Entry::new(Kind::App, "Echo", "e"),
+        ];
+        let mut apps = all_apps(&items);
+        pins_first(&mut apps, &[items[2].clone(), items[0].clone()]);
+        assert_eq!(
+            apps.iter().map(|e| e.target.as_str()).collect::<Vec<_>>(),
+            ["c", "a", "b", "e"]
+        );
+    }
 
     #[test]
     fn twelve_pins_take_two_rows_and_the_footer_stays_above_the_dock() {

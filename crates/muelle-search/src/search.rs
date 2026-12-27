@@ -634,6 +634,34 @@ fn entry_allowed(entry: &Entry, config: &SearchConfig) -> bool {
     }
 }
 
+/// Treat typed text as an application name, even if it looks like a web
+/// keyword, a calculation or a command. Only the visible grid is searched.
+pub fn app_results(
+    input: &str,
+    apps: &[Entry],
+    history: &History,
+    limit: usize,
+    section: &'static str,
+) -> Vec<Row> {
+    let query = input.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let prepared = PreparedQuery::new(&query, history);
+    let mut top = TopK::new(limit);
+    for entry in apps {
+        if entry.kind == Kind::App
+            && let Some(score) = match_score(&prepared, entry)
+        {
+            top.push(rank(&prepared, entry, history, score), entry);
+        }
+    }
+    top.items
+        .into_iter()
+        .map(|(_, e)| row(section, e.clone()))
+        .collect()
+}
+
 fn category_results(
     text: &str,
     kind: Kind,
@@ -1062,6 +1090,23 @@ mod tests {
         let rows = with_extras("in:tax", &none, &history, &settings(), None, &found);
         assert_eq!(rows.len(), ROWS);
         assert!(rows.iter().all(|r| r.entry.kind == Kind::File));
+    }
+
+    #[test]
+    fn grid_search_is_local_and_treats_commands_as_app_names() {
+        let apps = [
+            app("\u{7f51}\u{6613}\u{4e91}\u{97f3}\u{4e50}"),
+            app("Visual Studio Code"),
+            app("1+2"),
+            file("vsc"),
+        ];
+        let find = |q: &str| app_results(q, &apps, &History::default(), 10, "Apps");
+        assert!(find(" ").is_empty());
+        assert!(find("yt cats").is_empty());
+        assert_eq!(find("VSC").len(), 1);
+        assert_eq!(find("VSC")[0].entry.name, "Visual Studio Code");
+        assert_eq!(find("1+2")[0].entry.name, "1+2");
+        assert_eq!(find("\u{7f51}\u{6613}")[0].entry.name, apps[0].name);
     }
 
     fn app(name: &str) -> Entry {

@@ -389,25 +389,32 @@ impl Desktop {
     }
 }
 
-/// The desktop's list view. Its host is under Progman, or under a WorkerW
-/// once Windows has drawn the wallpaper behind it. Found by class, as asking
-/// the view for its window is a call Windows refuses across processes.
-fn desktop_list() -> Option<HWND> {
-    // SAFETY: Read-only window lookups.
+/// Top-level desktop surface and its child view. Only the WorkerW that
+/// actually hosts DefView is a desktop, never another application's helper.
+pub(crate) fn desktop_view() -> Option<(HWND, HWND)> {
+    // SAFETY: Read-only lookups. Explorer may be restarting.
     unsafe {
-        let host = FindWindowExW(Some(GetShellWindow()), None, w!("SHELLDLL_DefView"), None)
-            .ok()
-            .or_else(|| {
-                let mut worker = None;
-                loop {
-                    worker = Some(FindWindowExW(None, worker, w!("WorkerW"), None).ok()?);
-                    if let Ok(host) = FindWindowExW(worker, None, w!("SHELLDLL_DefView"), None) {
-                        return Some(host);
-                    }
-                }
-            })?;
-        FindWindowExW(Some(host), None, w!("SysListView32"), None).ok()
+        let shell = GetShellWindow();
+        if !shell.is_invalid()
+            && let Ok(view) = FindWindowExW(Some(shell), None, w!("SHELLDLL_DefView"), None)
+        {
+            return Some((shell, view));
+        }
+        let mut worker = None;
+        while let Ok(hwnd) = FindWindowExW(None, worker, w!("WorkerW"), None) {
+            if let Ok(view) = FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None) {
+                return Some((hwnd, view));
+            }
+            worker = Some(hwnd);
+        }
+        None
     }
+}
+
+fn desktop_list() -> Option<HWND> {
+    let (_, view) = desktop_view()?;
+    // SAFETY: A read-only lookup on the current desktop view.
+    unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), None).ok() }
 }
 
 #[derive(Clone, Copy, Debug)]

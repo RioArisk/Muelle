@@ -145,7 +145,9 @@ fn spawn_indexer(window: HWND) -> (Sender<(u64, index::Options)>, Receiver<Index
             // On failure, keep whatever list of apps we already have.
             if let Ok(apps) = index::apps() {
                 publish(IndexUpdate::Apps(apps.clone()));
-                publish(IndexUpdate::Categories(categories::read(&apps)));
+                if !crate::launchpad::APP_GRID {
+                    publish(IndexUpdate::Categories(categories::read(&apps)));
+                }
             }
             let files = index::files(&request.1);
             if !publish(IndexUpdate::Files(request.0, files)) {
@@ -822,9 +824,14 @@ impl App {
         }
         // Asking for a definition works even when previews are turned off.
         let define = matches!(query, Query::Define(_));
-        let wanted = define || self.config.show_definitions;
+        let grid = self.launch.is_some();
+        let wanted = !grid && (define || self.config.show_definitions);
         self.look_up(query.word().filter(|_| wanted), define);
-        self.search_contents(query.content_search(self.config.show_contents));
+        self.search_contents(if grid {
+            None
+        } else {
+            query.content_search(self.config.show_contents)
+        });
         self.compose();
         self.selected = 0;
     }
@@ -913,19 +920,29 @@ impl App {
         } else {
             &unused
         };
-        let entries = Entries {
-            apps: &self.apps,
-            files: &self.files,
-            narrowing: &mut self.narrowing,
+        self.rows = if let Some(launch) = &self.launch {
+            search::app_results(
+                &self.field.text(),
+                &launch.apps,
+                history,
+                self.max_rows,
+                self.strings.applications,
+            )
+        } else {
+            let entries = Entries {
+                apps: &self.apps,
+                files: &self.files,
+                narrowing: &mut self.narrowing,
+            };
+            search::search(
+                &self.field.text(),
+                entries,
+                history,
+                &self.config,
+                &extras,
+                self.only,
+            )
         };
-        self.rows = search::search(
-            &self.field.text(),
-            entries,
-            history,
-            &self.config,
-            &extras,
-            self.only,
-        );
         let has_files = self.rows.iter().any(|row| {
             matches!(row.entry.kind, Kind::File | Kind::Folder) && row.entry.modified.is_some()
         });
@@ -1080,6 +1097,9 @@ impl App {
 
     /// The category chips, which ordinary searches have.
     fn chips(&self) -> Vec<(Kind, &'static str)> {
+        if self.launch.is_some() {
+            return Vec::new();
+        }
         match Query::parse(&self.field.text()) {
             Query::General(_) => search::categories(&self.config, self.strings),
             _ => Vec::new(),

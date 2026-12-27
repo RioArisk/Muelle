@@ -49,6 +49,15 @@ pub struct Launch {
 impl Launch {
     pub fn screen(&self) -> Screen {
         let (width, height) = (self.width, self.height);
+        if launchpad::APP_GRID {
+            return launchpad::app_grid(
+                width,
+                height,
+                self.pinned.len(),
+                self.apps.len(),
+                self.page,
+            );
+        }
         if let Some(apps) = self.inside() {
             let apps = Apps::List(apps.len());
             let mut screen = launchpad::screen(width, height, 0, 0, apps, self.page);

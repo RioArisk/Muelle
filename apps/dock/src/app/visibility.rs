@@ -16,7 +16,10 @@ use windows::{
         Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
-            WindowsAndMessaging::{GetCursorPos, KillTimer, PostMessageW, SetTimer},
+            WindowsAndMessaging::{
+                GetCursorPos, IsIconic, IsWindowVisible, KillTimer, PostMessageW,
+                SW_SHOWNOACTIVATE, SetTimer, ShowWindow,
+            },
         },
     },
     core::BOOL,
@@ -110,6 +113,31 @@ pub(super) fn rects_overlap(a: RECT, b: RECT) -> bool {
         && b.top < a.bottom
 }
 
+/// What shows of the app windows on screen in this virtual desktop:
+/// none minimized or on another desktop. Asked only with the desktop
+/// in front (see `desktop_overlap`).
+fn shown_windows(
+    windows: &[tracker::TrackedWindow],
+    stack: &tracker::WindowStack,
+    screen: RECT,
+) -> Vec<RECT> {
+    // The tracked minimize flag can lag the desktop transition. visible_rect
+    // checks IsIconic live; also exclude hidden windows and those behind Explorer.
+    let above: std::collections::HashSet<_> =
+        stack.above(screen).iter().map(|h| h.0 as isize).collect();
+    windows
+        .iter()
+        .filter(|window| {
+            let hwnd = HWND(window.hwnd as *mut _);
+            // SAFETY: Read-only query of a tracked top-level window.
+            above.contains(&window.hwnd)
+                && unsafe { IsWindowVisible(hwnd).as_bool() }
+                && !tracker::is_cloaked(hwnd)
+        })
+        .filter_map(|window| tracker::visible_rect(window.hwnd))
+        .collect()
+}
+
 impl App {
     pub(super) fn hide_if_unused(&mut self) -> Result<()> {
         // The other displays' Docks decide alone: what holds this one out
@@ -193,11 +221,7 @@ impl App {
             .then(|| tracker::visible_rect(front));
         let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
         let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
-        let shown = if desktop {
-            self.shown_windows()
-        } else {
-            Vec::new()
-        };
+        let shown = desktop.then(|| tracker::WindowStack::read());
         let menus = self.menu_open || self.start_open;
         let (popup_open, popup_screen) = (self.card_popup_open(), self.popup_screen);
         let omega = self.config.dock_auto_hide_speed.omega();
@@ -212,8 +236,11 @@ impl App {
                 width: stage.layout.width,
                 height: stage.layout.height,
             });
-            let overlap = if desktop {
-                Some(desktop_overlap(dock, &shown))
+            let overlap = if let Some(stack) = &shown {
+                Some(desktop_overlap(
+                    dock,
+                    &shown_windows(&self.windows, stack, mirror.screen),
+                ))
             } else {
                 front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect))
             };
@@ -656,17 +683,6 @@ impl App {
         Ok(())
     }
 
-    /// What shows of the app windows on screen in this virtual desktop:
-    /// none minimized or on another desktop. Asked only with the desktop
-    /// in front (see `desktop_overlap`).
-    fn shown_windows(&self) -> Vec<RECT> {
-        self.windows
-            .iter()
-            .filter(|window| !window.minimized && !tracker::is_cloaked(HWND(window.hwnd as *mut _)))
-            .filter_map(|window| tracker::visible_rect(window.hwnd))
-            .collect()
-    }
-
     pub(super) fn update_smart_hiding(&mut self) -> Result<()> {
         // Paused under automatic hiding: no competing overlap controller and
         // no native geometry query for a policy that cannot affect visibility.
@@ -684,7 +700,14 @@ impl App {
                 // into the dock must not hide it.
                 let desktop = tracker::is_wallpaper(HWND(front as *mut _));
                 let app_overlap = if desktop {
-                    Some(desktop_overlap(dock, &self.shown_windows()))
+                    Some(desktop_overlap(
+                        dock,
+                        &shown_windows(
+                            &self.windows,
+                            &tracker::WindowStack::read(),
+                            stage.key.screen,
+                        ),
+                    ))
                 } else {
                     self.windows
                         .iter()
@@ -707,6 +730,50 @@ impl App {
         Ok(())
     }
 
+    /// One delayed check after Show Desktop. Never raise over an app the user
+    /// has already returned to, or over a game still covering this display.
+    pub(super) fn desktop_settled(&mut self) -> Result<()> {
+        let desktop = || tracker::is_wallpaper(HWND(tracker::foreground_window() as *mut _));
+        if !desktop() {
+            return Ok(());
+        }
+        self.update_fullscreen()?;
+        if !desktop() || self.fullscreen {
+            return Ok(());
+        }
+        if let Some(bar) = &mut self.menubar {
+            if let Err(error) = bar.restore_on_desktop() {
+                muelle_shell::log::line(&format!("desktop: menu bar restore: {error:#}"));
+            }
+        }
+        if let Some(monitor) = self.dock_monitor()
+            && !tracker::display_is_fullscreen(monitor.screen)
+            && desktop()
+        {
+            self.restore_desktop_dock()?;
+        }
+        Ok(())
+    }
+
+    fn restore_desktop_dock(&mut self) -> Result<()> {
+        if self.fullscreen || self.stage.is_none() {
+            return Ok(());
+        }
+        self.hide_if_unused()?;
+        for hwnd in [self.input, self.visual] {
+            // SAFETY: Both HWNDs belong to this UI thread. Never take focus.
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
+        // Reassert the complete z-order and SHOWWINDOW even if the cached
+        // fullscreen and slide state were already correct.
+        self.place_windows()?;
+        self.render()
+    }
+
     pub(super) fn update_fullscreen(&mut self) -> Result<()> {
         if self.flush_display_apps() {
             self.refresh()?;
@@ -720,12 +787,9 @@ impl App {
         let Some(monitor) = primary_monitor() else {
             return Ok(());
         };
-        let bar_fullscreen = tracker::foreground_is_fullscreen(monitor.screen);
-        // The bar follows what its display shows, not only the window in
-        // front: a game or video stays full screen while the user works on
-        // another display.
-        let bar_display_fullscreen =
-            bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
+        let coverage = tracker::display_coverage(monitor.screen);
+        let bar_fullscreen = coverage == tracker::DisplayCoverage::Foreground;
+        let bar_display_fullscreen = coverage != tracker::DisplayCoverage::Clear;
         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
         let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
         let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
@@ -787,12 +851,12 @@ impl App {
         }
         // Windows sometimes omits the shell event when a full-screen app
         // closes or switches desktops. Poll only while our UI is hidden.
-        // SAFETY: `self.input` is a live window on this UI thread.
+        let recheck = fullscreen
+            || (bar_display_fullscreen && self.desktop_corner.is_some())
+            || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some());
+        // SAFETY: The timer belongs to the Dock input window.
         unsafe {
-            if fullscreen
-                || (bar_display_fullscreen && self.desktop_corner.is_some())
-                || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some())
-            {
+            if recheck {
                 SetTimer(
                     Some(self.input),
                     FULLSCREEN_TIMER,
@@ -842,10 +906,7 @@ impl App {
                 stage.scene.set_shimmer_visible(self.dock_on_screen())?;
             }
         }
-        if !fullscreen
-            && (!bar_display_fullscreen || self.desktop_corner.is_none())
-            && (!bar_fullscreen || self.menubar.is_none())
-        {
+        if !recheck {
             // SAFETY: This UI thread owns the timer.
             unsafe {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
@@ -867,8 +928,7 @@ impl App {
         let Some(monitor) = primary_monitor() else {
             return;
         };
-        let fullscreen = tracker::foreground_is_fullscreen(monitor.screen)
-            || tracker::display_is_fullscreen(monitor.screen);
+        let fullscreen = tracker::display_is_fullscreen(monitor.screen);
         self.sync_desktop_corner_state(monitor, !fullscreen);
     }
 

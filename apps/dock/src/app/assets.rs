@@ -189,16 +189,30 @@ impl App {
                 } else {
                     (0.08, 0.44)
                 };
-                let icon = match self.config.start_icon {
-                    StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
-                    // With no tile, the logo spans most of the tile's place.
-                    StartIcon::Logo => self
-                        .gfx
-                        .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
+                let launcher = self.config.search.launchpad();
+                let icon = if launcher {
+                    self.gfx.launchpad_brush(wanted, inset)
+                } else {
+                    match self.config.start_icon {
+                        StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
+                        // With no tile, the logo spans most of the tile's place.
+                        StartIcon::Logo => self
+                            .gfx
+                            .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
+                    }
                 }
                 .ok();
                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
-                    let label_text = text().start.to_owned();
+                    let label_text = if launcher {
+                        match crate::strings::language() {
+                            muelle_config::Language::Zh => "\u{542f}\u{52a8}\u{53f0}",
+                            muelle_config::Language::ZhTw => "\u{555f}\u{52d5}\u{53f0}",
+                            _ => "Launchpad",
+                        }
+                    } else {
+                        text().start
+                    }
+                    .to_owned();
                     (
                         self.gfx.label_brush(&label_text, scale, light, edge).ok(),
                         label_text,

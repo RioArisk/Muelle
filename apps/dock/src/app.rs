@@ -354,6 +354,8 @@ const DOCK_ACCESSORIES_TIMER: usize = 34;
 const DOCK_QUOTE_TIMER: usize = 35;
 /// The minutes left to concentrate; only while there is a session.
 const FOCUS_TIMER: usize = 36;
+/// One reconciliation after Explorer finishes showing the desktop.
+const DESKTOP_SETTLED_TIMER: usize = 37;
 const DRAG_POLL_MS: u32 = 16;
 
 /// Screen-edge strip that reveals a hidden dock, in physical pixels.

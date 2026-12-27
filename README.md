@@ -1,245 +1,88 @@
-<div align="center">
-  
-<img width="50%" height="617" alt="77b5777d-673c-4f5a-86d0-add3f9eb9087" src="https://github.com/user-attachments/assets/f35f4e8a-b0e3-404a-9f08-52dc8670ccde" />
+# Muelle · Windows 桌面增强版
 
-### A lightweight, macOS-inspired dock for Windows 10 and 11
+基于 [crafter-station/Muelle v0.1.54](https://github.com/crafter-station/Muelle/tree/v0.1.54) 的社区分支。Muelle 为 Windows 提供 macOS 风格的 Dock 和顶部菜单栏。本分支改进了多屏音乐播放、应用启动台，以及切回桌面后菜单栏与 Dock 的显示行为。
 
-  Muelle replaces the Windows taskbar with a customizable dock and an optional
-  macOS-style menu bar.
+**[下载合并补丁](https://raw.githubusercontent.com/RioArisk/Muelle/windows-0.1.54/patches/Muelle-v0.1.54-windows.patch)** · [查看补丁](patches/Muelle-v0.1.54-windows.patch) · [编译运行](#编译运行) · [验证改动](#验证改动) · [上游说明](https://github.com/crafter-station/Muelle/blob/v0.1.54/README.md)
 
-  Linux support is under development. Read [our letter to Linux users](https://github.com/crafter-station/Muelle/blob/linux-port/LINUX.md).
+> 默认分支 `windows-0.1.54` 已包含全部改动，克隆后可以直接编译。合并补丁适用于上游原版 `v0.1.54`。如果已经使用本分支，请跳过补丁步骤。
 
-  **English** · [Español](README.es.md) · [Français](README.fr.md) · [فارسی](README.fa.md) · [Deutsch](README.de.md)
+## 三组改动
 
-</div>
+| 场景 | 改进 | 关键源码 |
+| --- | --- | --- |
+| 主屏运行全屏游戏，副屏仍显示音乐卡片 | 多块屏幕共用播放进度订阅。主屏卡片隐藏时，副屏可以继续更新进度，减少重复订阅与界面重建。 | [媒体状态](apps/dock/src/app/dock_media.rs) · [多屏同步](apps/dock/src/app/mirrors.rs) |
+| 按 Win 键或点击 Dock 左侧入口 | 彩色九宫格打开启动台，顶部搜索，固定应用排在前面，其余按名称排列。同一启动目标只显示一次。 | [启动台布局](crates/muelle-search/src/launchpad.rs) · [应用搜索](crates/muelle-search/src/search.rs) |
+| 从游戏按 Win + D 回到桌面，再打开托盘下拉菜单 | 区分桌面前后的窗口，避免把桌面后方的游戏当成仍在显示的全屏应用。桌面切换完成后复查菜单栏和 Dock，保留真实全屏时的隐藏行为。 | [全屏判断](crates/muelle-shell/src/tracker/fullscreen.rs) · [窗口恢复](apps/dock/src/app/visibility.rs) |
 
-<img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
+### 为什么打开托盘会影响顶部栏
 
-<img width="900" alt="ezgif-6345057d171e16ef" src="https://github.com/user-attachments/assets/217dfe9e-9cfd-4ebb-a2e7-e324a383b59a"/>
+Windows 显示桌面时，游戏窗口可能仍有“可见”标记，只是排到了桌面后面。托盘弹窗接管焦点后，如果继续从前到后查找全屏窗口，就可能越过桌面找到游戏，导致顶部栏消失。
 
-| Clawd Pet | Genie Effect on Minimize |
-| :---: | :---: |
-| ![GIF showing mascot the Dock and Menu Bar](https://github.com/user-attachments/assets/580b235e-6141-493a-a333-8f2b96f3acca) | ![GIF showing a window minimizing into the Dock with the Genie effect](https://github.com/user-attachments/assets/878503a8-7286-445d-826b-41c18da013bc) |
-| **Usage preview** | **Example** |
-| ![GIF showing the Dock and Menu Bar automatically hiding and reappearing](https://github.com/user-attachments/assets/60a8f7c0-20fc-429b-977f-d5b4b7d97d88) | ![GIF showing a Example](https://github.com/user-attachments/assets/cc7eb56d-1d88-449e-9f50-741d2a905d90) |
+本分支识别承载桌面的 Explorer 窗口，按显示器检查桌面的覆盖范围。判断某块屏幕上有哪些应用时，遇到覆盖该屏幕的桌面就停止向后查找。这样，托盘或启动台获得焦点时，桌面后面的游戏不会参与判断。另一块屏幕上仍然可见的全屏应用可以独立处理。
 
-## Features
+### 使用启动台
 
-- Glass-style dock with smooth, cursor-based icon magnification.
-- Choose the dock's screen edge in Settings → Dock → *Position on screen*:
-  left, bottom, or right. Bottom is the default.
-- In Settings → Dock → *Apps shown*, show all displays' running apps or only
-  this display's. Pinned apps stay available on every Dock.
-- Launch, pin, reorder, and manage apps, including recent apps and open windows.
-- Group pinned apps into a single dock icon: drop one app onto another, click
-  the group to fan its apps out, and drag one out of the fan to take it back.
-- Hover over a running app to show live, titled previews of its windows
-  (Settings → Windows shows them for every app, only for apps with several
-  windows, or never); hover a preview to inspect the window at full size without activating it;
-  click a preview to switch to that window. Scroll over the previews for more
-  windows, or press Escape to dismiss it.
-- Minimized windows fold into their app's icon with the Genie effect; turn on
-  Settings → Windows → *Show minimized windows* to keep them as live thumbnails
-  on the right side of the dock instead.
-- Click the app already in front to minimize it, as on the Windows taskbar.
-- Right-click an app to see its jump list, with icons, as on the Windows
-  taskbar: pinned and recent items, the app's own categories and its tasks.
-- Drag and drop files onto apps, Downloads, or the Recycle Bin.
-- An optional clock at the end of the dock, beside the weather: the time and
-  a short date in your regional format. Turn it on in Settings → Dock; drag it
-  along the dock to put it before or after the weather.
-- A shortcuts folder at the right of the dock: its contents open as a menu,
-  with a submenu for each folder inside, like a Windows 10 taskbar toolbar.
-- Dock and menu bar visibility: always visible, automatic, or intelligent
-  (hidden only while the active window reaches under them).
-- Appearance: follow Windows, or pick Light, Dark, Frosted glass, Clear or
-  Liquid Glass; plus a wallpaper gallery with optional automatic changes.
-  Previews are bundled; originals download once and Windows handles rotation offline.
-- An optional system monitor in the menu bar: CPU, memory and network speed.
-- An optional Dock card with the battery of your mouse, keyboard and headset.
-- A search window, opened with Win+S or the menu bar's Search button. Win+S
-  replaces Windows Search in Spotlight and Both styles; Launchpad-only leaves
-  Windows Search available:
-  apps, Windows settings, files by name and by content (through the Windows
-  Search index), a calculator, web and keyword searches, and offline
-  definitions. Chips, or Ctrl+1 to Ctrl+4, narrow the results to one category.
-  It follows the dock's theme and language; configure it, or turn
-  it off, in Settings → Search. Definitions are English only and need the
-  [WordNet 3.1](https://wordnet.princeton.edu/) dictionary: from a copy of
-  this repository, run `scripts\Get-Dictionary.ps1` once.
-- Optional music bars follow recent levels of the default audio output; no
-  audio capture, and no sampling while paused, hidden or muted.
-- A pixel-art mascot for moments worth it: AI plans, the battery, the network,
-  the recycle bin and a daily hello. Santa is the default; Claude's crab, a cat,
-  a fox, a capybara, a mochi and a girl remain available. Saved choices are kept;
-  an optional break reminder is off by default.
-- Optional battery levels for compatible connected mice and headsets. Enable
-  Settings → Menu bar → *Show accessory battery*; it is off by default.
-- A top menu bar with the app in front, clock, network, volume and battery, the
-  input language, microphone/camera in use, the hidden tray icons, plus
-  the Search and Task View buttons if enabled on the Windows taskbar. The
-  Widgets button is off by default and can be enabled in Settings. With more
-  than one display, each display shows the bar.
-  Promoted tray icons use Windows' cached images and may not reflect live
-  animations or speaking/mute states; the hidden-icons flyout remains native.
-- A hollow circle before the app's name that opens a menu like macOS's Apple
-  menu: about this PC, settings, recent apps, Force Quit, sleep, restart, shut
-  down, lock and sign out, asking first before anything that can lose work.
-  The ring fills as the menu springs out of it. It can be Windows' logo or your
-  own picture instead: PNG (best, transparent), ICO, JPG or BMP; square, 32 to
-  1024 pixels, up to 1 MB. Settings → Menu bar turns it off, or only its menu
-  or its movement.
-- A curved island in the menu bar for usage limits from Claude Code, Codex,
-  OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI, and Antigravity. Z.ai shows
-  its 5-hour and weekly limits; Gemini Pro and Flash quotas appear separately
-  when available.
-  Claude uses its Code sign-in, with a local Desktop fallback when account and
-  organization can be verified and its saved quota is at most 20 minutes old.
-  A web-only sign-in is not read.
-- A shelf on the island: drop files on the menu bar to keep a copy, then drag
-  them into any app. Up to 512 MB per file; it empties when Muelle quits.
-- Separate Settings app with live changes and a configurable Genie animation.
-  Fourteen languages: English, Spanish, French, German, Simplified Chinese, Traditional Chinese, Hindi,
-  Arabic, Bengali, Portuguese, Russian, Korean, Persian and Turkish. Pick a language or follow Windows automatically.
+在 Muelle 设置中启用搜索，选择启动台模式（`launchpad`）或两种模式同时启用（`both`）。要显示九宫格图标，请同时启用 Dock 的开始按钮。
 
-The Genie effect is **on by default** and can be turned off in Settings → Windows.
-While enabled, Muelle temporarily disables Windows window transitions for
-tracked windows so its minimize animation can run; those transitions are
-restored when Muelle exits.
+- 输入应用名称即可搜索。右键应用可以固定、取消固定或调整固定顺序。
+- 滚轮、翻页圆点和 Page Up / Page Down 都能切换页面。
+- 选择 `both` 时，独立搜索仍可查找文件和设置，快捷键以本机配置为准。
+- 只想在主屏显示两个栏时，关闭 Dock 和菜单栏各自的“所有显示器”选项，并将 Dock 指定到主屏。仓库不携带个人显示器配置。
 
-## Install
+## 编译运行
 
-**[Download Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe)**
-(Windows 10 version 1903 or later, or Windows 11; 64-bit) or pick a version from
-[Releases](https://github.com/crafter-station/Muelle/releases).
-
-1. Run `Muelle-Setup.exe`. It installs for your user only: no administrator
-   rights, no wizard, about two seconds.
-2. Muelle is new, so Windows SmartScreen may not recognize it yet and say it
-   protected your PC. Choose **More info → Run anyway**. See the
-   [code-signing policy](https://muelle.crafter.run/code-signing-policy).
-3. Open **Muelle** from the Start menu, then choose **Dock** to
-   personalize the dock and top menu bar.
-
-## Try it on Windows
-
-### Prerequisites
-
-- Windows 10 (version 1903 or later) or Windows 11. On Windows 10, Muelle uses
-  the system host backdrop blur when Windows Transparency effects are on and
-  falls back to solid panels otherwise.
-- Rust with the MSVC toolchain and Visual Studio C++ Build Tools
-- Node.js and pnpm
-
-### Run the dock
-
-From the repository root:
+在 Windows 10 1903 或更新版本、Windows 11 上，准备 Git、Rust stable（MSVC 工具链）和 Visual Studio C++ Build Tools（含 Windows SDK）。以下命令在 PowerShell 中运行。
 
 ```powershell
-cargo run -p muelle
+git clone --branch windows-0.1.54 --single-branch https://github.com/RioArisk/Muelle.git
+cd Muelle
+cargo build --release --locked -p muelle -p muelle-hook
 ```
 
-The dock hides the taskbar while it is running. Press **Ctrl+C** in the
-terminal to exit; Muelle should restore the taskbar automatically. If you need
-to restore it manually:
+默认输出为 `target\release\muelle.exe` 和 `target\release\muelle_hook.dll`。将两者放在同一目录。上述命令构建 Dock 和窗口动画组件。需要设置应用时，另装 Node.js 和 pnpm，参考[设置应用构建说明](https://github.com/crafter-station/Muelle/blob/v0.1.54/README.md#run-settings)。
+
+先退出正在运行的 Muelle，再启动新版本。运行期间 Muelle 会隐藏 Windows 任务栏。
 
 ```powershell
-cargo run -p muelle -- --restore
+.\target\release\muelle.exe
 ```
 
-### Run Settings
+退出时运行 `.\target\release\muelle.exe --quit`。如 Windows 任务栏没有恢复，可在退出后运行 `.\target\release\muelle.exe --restore`。
 
-Keep the dock running, open a second terminal, and run:
+## 将合并补丁应用到官方源码
+
+补丁基线为 [v0.1.54 · e6c86d7](https://github.com/crafter-station/Muelle/commit/e6c86d7c6eb3bdf0b6363ac5aef74e772469db79)。补丁包含三组源码改动和回归测试，保留了早期桌面恢复修复及后续窗口层级修正。其他上游版本请先检查兼容性。
 
 ```powershell
-cd apps\settings
-pnpm install
-pnpm tauri dev
+git clone --branch v0.1.54 --single-branch https://github.com/crafter-station/Muelle.git Muelle-base
+cd Muelle-base
+git switch -c windows-desktop
+$patch = Join-Path $PWD 'Muelle-v0.1.54-windows.patch'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/RioArisk/Muelle/windows-0.1.54/patches/Muelle-v0.1.54-windows.patch' -OutFile $patch
+git apply --check $patch
+if ($LASTEXITCODE -ne 0) { throw '补丁与当前源码不匹配，请检查版本和本地改动。' }
+git apply $patch
+git diff --stat
 ```
 
-This opens the native Settings window. Frontend changes hot-reload; after
-changing the Rust backend, restart `tauri dev`. Settings changes are applied to
-the running dock.
+应用成功后，按上面的编译命令构建。如需撤销，先执行 `git apply --reverse --check $patch`，检查通过后再执行 `git apply --reverse $patch`。
 
-## Build and test
+## 验证改动
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution requirements and PR evidence.
-
-From the repository root:
+以下命令分别检查多屏播放进度、启动台排列与搜索、桌面前后的窗口顺序。请在仓库根目录运行。
 
 ```powershell
-cargo fmt --all -- --check
-cargo test --workspace --locked
+cargo test --release --locked -p muelle mirror_only_progress
+cargo test --release --locked -p muelle-search grid_
+cargo test --release --locked -p muelle-shell desktop_tests
 ```
 
-To build the Settings frontend:
+在真实桌面上复查时，可以按以下顺序操作。
 
-```powershell
-cd apps\settings
-pnpm build
-```
+1. 播放音乐，让副屏显示媒体卡片。主屏进入和退出全屏，观察副屏播放进度是否持续更新。
+2. 打开启动台，搜索一个中文应用，固定后翻页，再取消固定。确认图标没有重复或遗漏。
+3. 从全屏应用按 Win + D 返回桌面，点击顶部托盘的隐藏图标按钮，再打开启动台。检查顶部栏是否保留，切回全屏应用后是否正常隐藏。
 
-## Project layout
+## 项目与许可
 
-| Path | Purpose |
-|---|---|
-| `apps/dock` | Native Windows dock |
-| `apps/settings` | Tauri desktop settings app |
-| `crates/muelle-core` | Platform-independent layout and animation logic |
-| `crates/muelle-shell` | Windows shell integration |
-| `crates/muelle-config` | Shared settings and persistence |
-| `crates/muelle-search` | Search window, run by the dock as a process of its own |
-| `muelle` | Astro website |
-
-## Privacy
-
-Muelle collects no data and has no telemetry. The only thing it can send to
-the project is a mascot you choose to publish. Its network features are
-optional:
-
-- **Updates:** Settings asks GitHub Releases for a newer version when it
-  opens, and once a day, a couple of minutes after you turn on the computer,
-  Muelle does the same in the background and installs what it finds. Turn off
-  the installing in Settings → System
-  → *Install updates automatically*, or everything with *Check for updates
-  automatically*.
-- **AI provider usage:** while a supported client is running, Muelle reads its
-  existing local sign-in and asks that provider for available plan limits
-  every five minutes while visible, or when you press Refresh. For Gemini CLI
-  and Antigravity, Gemini Pro and Flash quotas are shown separately when
-  available; Antigravity is queried through its local service. Credentials stay
-  in memory and are never stored by Muelle.
-  Claude Desktop's optional fallback reads only local account metadata and
-  saved quota observations; it never decrypts Desktop credentials or adds HTTP
-  requests. Missing, ambiguous or expired observations are not displayed.
-  For Z.ai Coding Plan, Muelle reads
-  the key from OpenCode's local `auth.json` or `ZAI_API_KEY` /
-  `ZHIPU_API_KEY`, then sends it to Z.ai's quota service. Turn usage queries
-  off in Settings → Menu bar → *Show AI provider usage*.
-
-- **Weather:** when enabled, approximate Windows coordinates are sent to
-  Open-Meteo for a cached forecast (every 30 minutes while visible, or 60 in
-  energy saver). Settings resolves the current device's city through
-  BigDataCloud after Windows location consent, caching the name at the same
-  approximate coordinates. No IP fallback is used. BigDataCloud may use
-  anonymous location/IP pairings to improve its geolocation data. Manual city
-  search uses Open-Meteo only when submitted. Turning weather off stops these
-  requests.
-
-- **Mascot gallery:** pressing *Publish* sends your mascot's drawing and its
-  name to [muelle.crafter.run/mascots](https://muelle.crafter.run/mascots),
-  without an account, to be reviewed; you can remove it later. Using one from there downloads
-  its drawing.
-
-Weather data: [Open-Meteo](https://open-meteo.com/) · location search:
-[GeoNames](https://www.geonames.org/) via Open-Meteo ·
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-Temperatures are rounded and hourly values grouped for display.
-Automatic city names: [BigDataCloud](https://www.bigdatacloud.com/docs/free-api/free-reverse-geocode-to-city-api).
-
-Search happens on your PC: what you type is not sent anywhere, and a web search
-opens your browser only when you choose that result. What you open from it is
-remembered in `%APPDATA%\Muelle\search-history.tsv` to rank it higher; turn that
-off, or clear it, in Settings → Search.
-
-Details: [muelle.crafter.run/privacy](https://muelle.crafter.run/privacy).
+本项目为独立维护的公开 Fork。上游项目和原作者贡献见 [crafter-station/Muelle](https://github.com/crafter-station/Muelle)。沿用 [MIT 许可证](LICENSE)，保留原始版权声明。

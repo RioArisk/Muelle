@@ -734,6 +734,38 @@ impl MenuBar {
         (self.visible && self.reserves()).then_some(self.bounds)
     }
 
+    /// Explorer may have hidden, minimized or lowered the window behind
+    /// our back. Preserve intentional hiding and avoid re-registering the bar.
+    pub(crate) fn restore_on_desktop(&mut self) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
+        };
+        if !self.visible || (self.auto_hide && !self.revealed) {
+            return Ok(());
+        }
+        // SAFETY: The bar runs on its own HWND thread. No activation.
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                // place() skips SHOWWINDOW on a cache hit.
+                self.placed_window = None;
+                return self.place();
+            }
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Positions the window and reserves (or frees) its strip of the screen.
     pub(super) fn place(&mut self) -> Result<()> {
         self.sync_progress_watch();

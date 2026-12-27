@@ -75,9 +75,16 @@ pub(super) fn spawn_start_reader(window: HWND, message: u32) -> (Sender<()>, Rec
             while incoming.try_recv().is_ok() {}
             let view = StartView {
                 pins: start_pins::pinned(),
-                recent: launchpad::recent_files(RECOMMENDED),
-                added: launchpad::added_lately(),
-                by_category: categories::chosen_in_start(),
+                ..if launchpad::APP_GRID {
+                    StartView::default()
+                } else {
+                    StartView {
+                        recent: launchpad::recent_files(RECOMMENDED),
+                        added: launchpad::added_lately(),
+                        by_category: categories::chosen_in_start(),
+                        ..StartView::default()
+                    }
+                }
             };
             if outgoing.send(view).is_err() {
                 break;
@@ -236,7 +243,11 @@ impl App {
             selected: None,
             popup: None,
             confirming: None,
-            user: user_name(),
+            user: if launchpad::APP_GRID {
+                String::new()
+            } else {
+                user_name()
+            },
             show_hidden: false,
             hold: None,
         });
@@ -328,6 +339,14 @@ impl App {
         let mut apps = launchpad::all_apps(&self.apps);
         apps.retain(|app| !self.hidden.contains(&app.target));
         let pinned = self.pinned_entries(&apps);
+        if launchpad::APP_GRID {
+            launchpad::pins_first(&mut apps, &pinned);
+            return apps
+                .iter()
+                .take(FIRST_PAGE)
+                .map(|e| launchpad::large(&e.target))
+                .collect();
+        }
         let recommended = self.recommended(&apps);
         let groups = self.groups(&apps);
         let listed: Vec<&Entry> = if groups.is_empty() {
@@ -383,7 +402,13 @@ impl App {
         let Some(launch) = &mut self.launch else {
             return;
         };
+        if launchpad::APP_GRID {
+            launchpad::pins_first(&mut launch.apps, &pinned);
+        }
         launch.pinned = pinned;
+        if launchpad::APP_GRID && launch.page >= launch.screen().pages {
+            launch.turn(0);
+        }
         launch.recommended = recommended;
         launch.groups = groups;
         // The category being looked into may have emptied.
@@ -659,11 +684,7 @@ impl App {
         }
         let mut items = self.choices(&entry.target, &entry.name, true);
         if let Slot::Pinned(place) = slot {
-            // Only among those that fit on the page.
-            let shown = (launch.screen().cells.iter())
-                .filter(|(slot, _)| matches!(slot, Slot::Pinned(_)))
-                .count();
-            let shifts = Shift::from(place, shown).into_iter();
+            let shifts = Shift::from(place, launch.pinned.len()).into_iter();
             items.splice(..0, shifts.map(|to| Choice::Move(entry.target.clone(), to)));
         }
         Some(items)
@@ -754,6 +775,9 @@ impl App {
                 if let Some(launch) = &mut self.launch {
                     let pinned = launch.pinned.iter().any(|e| e.target == target);
                     self.pins.set(&launch.pinned, &target, !pinned);
+                    if !pinned {
+                        launch.page = 0;
+                    }
                     launch.selected = None;
                 }
                 self.list_apps();
@@ -762,6 +786,9 @@ impl App {
             Choice::Move(target, to) => {
                 if let Some(launch) = &mut self.launch {
                     self.pins.shift(&launch.pinned, &target, to);
+                    if to == Shift::First {
+                        launch.page = 0;
+                    }
                     launch.selected = None;
                     launch.hold = None;
                 }

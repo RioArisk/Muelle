@@ -153,7 +153,11 @@ impl DockMirror {
                 .CreateDesktopWindowTarget(visual, true)?
         };
         system::set_window_transitions(visual.0 as isize, false);
-        let appbar = AppBar::register(visual, APPBAR_CALLBACK);
+        let appbar = if cfg!(test) {
+            None
+        } else {
+            AppBar::register(visual, APPBAR_CALLBACK)
+        };
         Ok(Self {
             screen,
             visual,
@@ -770,6 +774,75 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Offscreen Windows composition fixture, no shell registration or media commands"]
+    fn native_fullscreen_primary_keeps_mirror_media_subscription() -> Result<()> {
+        use crate::app::visibility::tests::{Fixture, queue};
+        use crate::media::{Track, Watch};
+        use muelle_config::DockWidget;
+        use std::sync::Arc;
+
+        let _queue = queue()?;
+        let mut fixture = Fixture::new()?;
+        let app = &mut fixture.app;
+        app.config.weather = false;
+        app.config.menu_bar = false;
+        app.config.menu_bar_local_music = false;
+        app.config.dock_all_displays = true;
+        app.config.dock_music = true;
+        app.config.mascot = false;
+        app.fullscreen = true;
+        app.entries.push(Entry {
+            kind: muelle_core::layout::ItemKind::Icon,
+            id: None,
+            role: Role::Start,
+            running: false,
+            members: Vec::new(),
+        });
+        let watch = Arc::new(Watch::test_snapshot(Track::test_fixture()));
+        app.dock_media.watch = Some(watch.clone());
+        app.sync_media_watch();
+        let screen = RECT {
+            left: -32000,
+            top: -32000,
+            right: -29440,
+            bottom: -30560,
+        };
+        let monitor = Monitor {
+            screen,
+            work_left: screen.left,
+            work_top: screen.top,
+            work_right: screen.right,
+            work_bottom: screen.bottom,
+            scale: 1.0,
+        };
+        app.dock_mirrors
+            .push(DockMirror::create(&app.gfx, screen, 24.0)?);
+        app.refresh_dock_mirror(0, monitor)?;
+        app.sync_dock_media();
+        assert!(app.mirrors_show(DockWidget::Media));
+        assert!(app.dock_media.card.is_none());
+        assert!(watch.take_timeline_event());
+        let revision = app.dock_media_track().map(|t| t.0);
+        assert!(revision.is_some());
+        for _ in 0..1000 {
+            app.media_changed()?;
+            assert!(!watch.take_timeline_event());
+            assert_eq!(app.dock_media_track().map(|t| t.0), revision);
+        }
+        app.dock_mirrors[0].fullscreen = true;
+        app.sync_dock_media();
+        assert!(!app.mirrors_show(DockWidget::Media));
+        assert!(watch.take_timeline_event());
+        app.dock_mirrors[0].fullscreen = false;
+        app.sync_dock_media();
+        assert!(app.mirrors_show(DockWidget::Media));
+        assert!(watch.take_timeline_event());
+        app.media_changed()?;
+        assert!(!watch.take_timeline_event());
+        Ok(())
+    }
 
     #[test]
     fn mirror_visual_window_is_click_through_across_processes() -> Result<()> {

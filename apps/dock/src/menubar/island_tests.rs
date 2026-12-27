@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+#[ignore = "Offscreen test bar only, no work area reservation"]
+fn native_desktop_restores_menu_bar_after_external_hide() -> Result<()> {
+    use windows::Win32::{
+        System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        },
+        UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, SW_HIDE, ShowWindow},
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let bounds = RECT {
+        left: -30000,
+        top: -30000,
+        right: -29500,
+        bottom: -29970,
+    };
+    let mut bar = MenuBar::create_mirror(&gfx, bounds, false, MenuBarWidgets::default())?;
+    bar.appbar = None;
+    bar.bounds = bounds;
+    let active = unsafe { GetForegroundWindow() };
+    let shown = |h| unsafe { IsWindowVisible(h).as_bool() };
+    bar.place()?;
+    assert!(shown(bar.hwnd));
+    unsafe {
+        let _ = ShowWindow(bar.hwnd, SW_HIDE);
+    }
+    // Mimic a shell transition that left the logical visibility untouched.
+    bar.set_visible(true)?;
+    assert!(!shown(bar.hwnd));
+    bar.restore_on_desktop()?;
+    assert!(shown(bar.hwnd));
+    bar.set_visible(false)?;
+    bar.restore_on_desktop()?;
+    assert!(!shown(bar.hwnd));
+    bar.set_auto_hide(true)?;
+    bar.set_visible(true)?;
+    bar.restore_on_desktop()?;
+    assert!(!shown(bar.hwnd));
+    assert_eq!(unsafe { GetForegroundWindow() }, active);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Native Composition objects only; no visible window, player commands or audio capture"]
 fn native_music_levels_update_existing_bars_without_rebuilding() -> Result<()> {
     use windows::Win32::System::WinRT::{

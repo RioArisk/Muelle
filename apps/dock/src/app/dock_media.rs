@@ -46,7 +46,38 @@ pub(super) struct State {
     pub(super) hovering: bool,
     progress_timer: bool,
     revision: u64,
-    drawn_track: Option<Track>,
+}
+
+impl State {
+    /// A track belongs to all screens. A hidden primary card has no bearing
+    /// on the revision used to cache a visible mirror's surface.
+    fn set_track(&mut self, track: Track) {
+        if self
+            .last_track
+            .as_ref()
+            .is_none_or(|last| !last.same_content(&track))
+        {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.last_track = Some(track);
+    }
+
+    /// Drop only the primary view. The shared subscription and timer are
+    /// reconciled once, after the mirror cards and popup have settled.
+    fn release_primary(&mut self, primary_popup: bool) -> bool {
+        let card = self.card.take();
+        let popup = primary_popup.then(|| self.popup.take()).flatten();
+        self.progress_slot = None;
+        card.is_some() || popup.is_some()
+    }
+
+    fn sync_subscription(&self, mirrored: bool) -> bool {
+        let shown = self.card.is_some() || mirrored;
+        if let Some(watch) = &self.watch {
+            watch.show_progress_for(media::PROGRESS_DOCK, shown || self.popup.is_some());
+        }
+        shown
+    }
 }
 
 pub(super) fn cursor_pos() -> POINT {
@@ -79,7 +110,6 @@ impl App {
             self.dock_media.local_configured = None;
             self.dock_media.last_track = None;
             self.dock_media.track_gone_since = None;
-            self.dock_media.drawn_track = None;
             self.suspend_dock_media();
             unsafe {
                 let _ = KillTimer(Some(self.input), MEDIA_GAP_TIMER);
@@ -96,11 +126,10 @@ impl App {
                 self.dock_media.local_configured = Some(desired_local);
             }
             if dock_wants {
-                if self.dock_media.last_track.is_none() {
-                    self.dock_media.last_track = watch.snapshot();
-                    if self.dock_media.last_track.is_some() {
-                        self.dock_media.revision = self.dock_media.revision.wrapping_add(1);
-                    }
+                if self.dock_media.last_track.is_none()
+                    && let Some(track) = watch.snapshot()
+                {
+                    self.dock_media.set_track(track);
                 }
             } else if self.dock_media.card.is_some()
                 || self.dock_media.popup.is_some()
@@ -177,7 +206,7 @@ impl App {
                     let _ = KillTimer(Some(self.input), MEDIA_GAP_TIMER);
                 }
             }
-            self.dock_media.last_track = Some(track.clone());
+            self.dock_media.set_track(track.clone());
             return Some(track);
         }
         if let Some(last) = self.dock_media.last_track.clone()
@@ -229,18 +258,14 @@ impl App {
         }
 
         let was_active = self.dock_media_active();
+        let previous_revision = self.dock_media.revision;
         let track = self.current_dock_track();
         let is_active = track.is_some();
 
         if let Some(track) = &track {
-            let content_changed = self
-                .dock_media
-                .drawn_track
-                .as_ref()
-                .is_none_or(|drawn| !drawn.same_content(track));
-            if content_changed {
-                self.dock_media.revision = self.dock_media.revision.wrapping_add(1);
-            } else if let Some(timeline) = track.timeline {
+            if previous_revision == self.dock_media.revision
+                && let Some(timeline) = track.timeline
+            {
                 let now = Instant::now();
                 for slot in self
                     .dock_media
@@ -304,15 +329,15 @@ impl App {
     fn sync_main_media(&mut self) {
         let shown = self.dock_media_active() && self.cards_allowed();
         let Some(stage) = self.stage.as_ref().filter(|_| shown) else {
-            self.suspend_dock_media();
+            self.release_primary_media();
             return;
         };
         let Some(placement) = stage.places.get(DockWidget::Media) else {
-            self.suspend_dock_media();
+            self.release_primary_media();
             return;
         };
         let Some(track) = self.dock_media.last_track.clone() else {
-            self.suspend_dock_media();
+            self.release_primary_media();
             return;
         };
 
@@ -327,7 +352,7 @@ impl App {
             style: muelle_config::WeatherStyle::Glass,
         };
         if key.visible_bounds().is_none() {
-            self.suspend_dock_media();
+            self.release_primary_media();
             return;
         }
 
@@ -335,7 +360,7 @@ impl App {
             && card.key.same_surface(key)
         {
             if let Err(error) = card.reposition(key) {
-                self.suspend_dock_media();
+                self.release_primary_media();
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("posición tarjeta multimedia: {error:#}"));
             }
@@ -348,23 +373,20 @@ impl App {
                 }
             };
             if let Err(error) = result {
-                self.suspend_dock_media();
+                self.release_primary_media();
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("tarjeta multimedia del dock: {error:#}"));
                 return;
             }
             self.dock_media.progress_slot = face.take_progress_slot();
-            self.dock_media.drawn_track = Some(track.clone());
             self.queue_weather_graphics_trim();
         }
     }
 
     fn sync_dock_media_progress(&mut self) {
-        let shown = self.dock_media.card.is_some() || self.mirrors_show(DockWidget::Media);
-        let visible = shown || self.dock_media.popup.is_some();
-        if let Some(watch) = &self.dock_media.watch {
-            watch.show_progress_for(media::PROGRESS_DOCK, visible);
-        }
+        let shown = self
+            .dock_media
+            .sync_subscription(self.mirrors_show(DockWidget::Media));
         let ticking = shown
             && (self.dock_media.progress_slot.is_some() || self.mirror_progress().next().is_some())
             && self
@@ -406,23 +428,11 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn suspend_dock_media(&mut self) {
-        // Both go: the popup hangs from the card.
-        let card = self.dock_media.card.take();
-        let popup = self
-            .popup_screen
-            .is_none()
-            .then(|| self.dock_media.popup.take())
-            .flatten();
-        let released = card.is_some() || popup.is_some();
-        drop((popup, card));
-        self.dock_media.progress_slot = None;
-        self.dock_media.drawn_track = None;
-        self.clock.drag = self
-            .clock
-            .drag
-            .take()
-            .filter(|drag| drag.widget != DockWidget::Media);
+    /// Explicitly disabling the media widget ends its subscription even
+    /// when old mirror windows have not been removed yet.
+    fn suspend_dock_media(&mut self) {
+        self.release_primary_media();
+        self.dock_media.popup = None;
         if self.dock_media.progress_timer {
             self.dock_media.progress_timer = false;
             unsafe {
@@ -432,6 +442,15 @@ impl App {
         if let Some(watch) = &self.dock_media.watch {
             watch.show_progress_for(media::PROGRESS_DOCK, false);
         }
+    }
+
+    fn release_primary_media(&mut self) {
+        let released = self.dock_media.release_primary(self.popup_screen.is_none());
+        self.clock.drag = self
+            .clock
+            .drag
+            .take()
+            .filter(|drag| drag.widget != DockWidget::Media);
         if released {
             self.queue_weather_graphics_trim();
         }
@@ -666,5 +685,69 @@ impl App {
             }
             _ => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_only_progress_does_not_retrigger_media_or_rebuild_the_surface() {
+        let mut track = Track::test_fixture();
+        let watch = Arc::new(media::Watch::test_snapshot(track.clone()));
+        let mut state = State {
+            watch: Some(watch.clone()),
+            ..State::default()
+        };
+        state.set_track(track.clone());
+        let revision = state.revision;
+        assert!(state.sync_subscription(true));
+        assert!(watch.take_timeline_event());
+        for step in 0..10_000 {
+            track.timeline = track
+                .timeline
+                .map(|t| t.preview(f64::from(step) / 10_000.0));
+            state.set_track(track.clone());
+            state.release_primary(true);
+            assert!(state.sync_subscription(true));
+            assert!(!watch.take_timeline_event());
+            assert_eq!(state.revision, revision);
+        }
+        assert!(!state.sync_subscription(false));
+        assert!(watch.take_timeline_event());
+        assert!(!state.sync_subscription(false));
+        assert!(!watch.take_timeline_event());
+    }
+
+    #[test]
+    fn mirror_transition_respects_the_menu_bar_and_real_content_changes() {
+        let mut track = Track::test_fixture();
+        let watch = Arc::new(media::Watch::test_snapshot(track.clone()));
+        let mut state = State {
+            watch: Some(watch.clone()),
+            ..State::default()
+        };
+        watch.show_progress(true);
+        assert!(watch.take_timeline_event());
+        for mirrored in [false, true, true, false] {
+            state.release_primary(true);
+            assert_eq!(state.sync_subscription(mirrored), mirrored);
+            assert!(!watch.take_timeline_event());
+        }
+        watch.show_progress(false);
+        assert!(watch.take_timeline_event());
+        state.set_track(track.clone());
+        let before = state.revision;
+        track.title.push('!');
+        state.set_track(track.clone());
+        assert_eq!(state.revision, before + 1);
+        track.playing = false;
+        state.set_track(track.clone());
+        assert_eq!(state.revision, before + 2);
+        track.timeline = None;
+        state.set_track(track.clone());
+        state.set_track(track);
+        assert_eq!(state.revision, before + 3);
     }
 }

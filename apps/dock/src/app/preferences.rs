@@ -241,7 +241,9 @@ impl App {
                 return Ok(());
             }
         }
-        if config.start_icon != self.config.start_icon {
+        if config.start_icon != self.config.start_icon
+            || config.search.launchpad() != self.config.search.launchpad()
+        {
             self.redraw_start();
         }
         // Slider input affects the Dock alone. Reconfiguring and redrawing the
@@ -490,7 +492,7 @@ impl App {
                 })
                 .and_then(|()| {
                     let covered = primary_monitor()
-                        .is_some_and(|monitor| tracker::foreground_is_fullscreen(monitor.screen));
+                        .is_some_and(|monitor| tracker::display_is_fullscreen(monitor.screen));
                     bar.set_visible(!covered)
                 })
                 .and_then(|()| {

@@ -1,0 +1,1845 @@
+diff --git a/apps/dock/build.rs b/apps/dock/build.rs
+index 872d07b87e88c146d71cc242dfc82b0c9f3bbb86..a8f258b544d77f6e8b6c1420b403791a2a35d3a5 100644
+--- a/apps/dock/build.rs
++++ b/apps/dock/build.rs
+@@ -48,7 +48,10 @@ fn main() {
+     resources.set_icon("../../assets/brand/muelle.ico");
+     // Code signing checks that every signed file names the same product.
+     resources.set("ProductName", "Muelle");
+-    resources.set("FileDescription", "Muelle dock");
++    resources.set(
++        "FileDescription",
++        "Muelle dock (local display visibility + Launchpad + media fix 4)",
++    );
+     // Complete publisher details: unsigned programs with blank ones are what
+     // antivirus heuristics distrust most (issue #82).
+     resources.set("CompanyName", "Muelle");
+diff --git a/apps/dock/src/app.rs b/apps/dock/src/app.rs
+index db8c9bd29c6c90eb21ffb6be45ccbd0efb4206b2..4a01640bae33d0f07a1436334f9b0884ebb162bb 100644
+--- a/apps/dock/src/app.rs
++++ b/apps/dock/src/app.rs
+@@ -354,6 +354,8 @@ const DOCK_ACCESSORIES_TIMER: usize = 34;
+ const DOCK_QUOTE_TIMER: usize = 35;
+ /// The minutes left to concentrate; only while there is a session.
+ const FOCUS_TIMER: usize = 36;
++/// One reconciliation after Explorer finishes showing the desktop.
++const DESKTOP_SETTLED_TIMER: usize = 37;
+ const DRAG_POLL_MS: u32 = 16;
+ 
+ /// Screen-edge strip that reveals a hidden dock, in physical pixels.
+diff --git a/apps/dock/src/app/assets.rs b/apps/dock/src/app/assets.rs
+index 713c8cb636601540ad75b16ab1d56645629c41ee..14517a2a97618978fe3f8b561b16e2f0af18f7d6 100644
+--- a/apps/dock/src/app/assets.rs
++++ b/apps/dock/src/app/assets.rs
+@@ -189,16 +189,30 @@ impl App {
+                 } else {
+                     (0.08, 0.44)
+                 };
+-                let icon = match self.config.start_icon {
+-                    StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
+-                    // With no tile, the logo spans most of the tile's place.
+-                    StartIcon::Logo => self
+-                        .gfx
+-                        .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
++                let launcher = self.config.search.launchpad();
++                let icon = if launcher {
++                    self.gfx.launchpad_brush(wanted, inset)
++                } else {
++                    match self.config.start_icon {
++                        StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
++                        // With no tile, the logo spans most of the tile's place.
++                        StartIcon::Logo => self
++                            .gfx
++                            .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
++                    }
+                 }
+                 .ok();
+                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
+-                    let label_text = text().start.to_owned();
++                    let label_text = if launcher {
++                        match crate::strings::language() {
++                            muelle_config::Language::Zh => "\u{542f}\u{52a8}\u{53f0}",
++                            muelle_config::Language::ZhTw => "\u{555f}\u{52d5}\u{53f0}",
++                            _ => "Launchpad",
++                        }
++                    } else {
++                        text().start
++                    }
++                    .to_owned();
+                     (
+                         self.gfx.label_brush(&label_text, scale, light, edge).ok(),
+                         label_text,
+diff --git a/apps/dock/src/app/dock_media.rs b/apps/dock/src/app/dock_media.rs
+index f3eda76d3377dec4d8612a4607d64233accfd10a..3b8131927515cfba42ed4dfc34a722d0aed888b8 100644
+--- a/apps/dock/src/app/dock_media.rs
++++ b/apps/dock/src/app/dock_media.rs
+@@ -46,7 +46,38 @@ pub(super) struct State {
+     pub(super) hovering: bool,
+     progress_timer: bool,
+     revision: u64,
+-    drawn_track: Option<Track>,
++}
++
++impl State {
++    /// A track belongs to all screens. A hidden primary card has no bearing
++    /// on the revision used to cache a visible mirror's surface.
++    fn set_track(&mut self, track: Track) {
++        if self
++            .last_track
++            .as_ref()
++            .is_none_or(|last| !last.same_content(&track))
++        {
++            self.revision = self.revision.wrapping_add(1);
++        }
++        self.last_track = Some(track);
++    }
++
++    /// Drop only the primary view. The shared subscription and timer are
++    /// reconciled once, after the mirror cards and popup have settled.
++    fn release_primary(&mut self, primary_popup: bool) -> bool {
++        let card = self.card.take();
++        let popup = primary_popup.then(|| self.popup.take()).flatten();
++        self.progress_slot = None;
++        card.is_some() || popup.is_some()
++    }
++
++    fn sync_subscription(&self, mirrored: bool) -> bool {
++        let shown = self.card.is_some() || mirrored;
++        if let Some(watch) = &self.watch {
++            watch.show_progress_for(media::PROGRESS_DOCK, shown || self.popup.is_some());
++        }
++        shown
++    }
+ }
+ 
+ pub(super) fn cursor_pos() -> POINT {
+@@ -79,7 +110,6 @@ impl App {
+             self.dock_media.local_configured = None;
+             self.dock_media.last_track = None;
+             self.dock_media.track_gone_since = None;
+-            self.dock_media.drawn_track = None;
+             self.suspend_dock_media();
+             unsafe {
+                 let _ = KillTimer(Some(self.input), MEDIA_GAP_TIMER);
+@@ -96,11 +126,10 @@ impl App {
+                 self.dock_media.local_configured = Some(desired_local);
+             }
+             if dock_wants {
+-                if self.dock_media.last_track.is_none() {
+-                    self.dock_media.last_track = watch.snapshot();
+-                    if self.dock_media.last_track.is_some() {
+-                        self.dock_media.revision = self.dock_media.revision.wrapping_add(1);
+-                    }
++                if self.dock_media.last_track.is_none()
++                    && let Some(track) = watch.snapshot()
++                {
++                    self.dock_media.set_track(track);
+                 }
+             } else if self.dock_media.card.is_some()
+                 || self.dock_media.popup.is_some()
+@@ -177,7 +206,7 @@ impl App {
+                     let _ = KillTimer(Some(self.input), MEDIA_GAP_TIMER);
+                 }
+             }
+-            self.dock_media.last_track = Some(track.clone());
++            self.dock_media.set_track(track.clone());
+             return Some(track);
+         }
+         if let Some(last) = self.dock_media.last_track.clone()
+@@ -229,18 +258,14 @@ impl App {
+         }
+ 
+         let was_active = self.dock_media_active();
++        let previous_revision = self.dock_media.revision;
+         let track = self.current_dock_track();
+         let is_active = track.is_some();
+ 
+         if let Some(track) = &track {
+-            let content_changed = self
+-                .dock_media
+-                .drawn_track
+-                .as_ref()
+-                .is_none_or(|drawn| !drawn.same_content(track));
+-            if content_changed {
+-                self.dock_media.revision = self.dock_media.revision.wrapping_add(1);
+-            } else if let Some(timeline) = track.timeline {
++            if previous_revision == self.dock_media.revision
++                && let Some(timeline) = track.timeline
++            {
+                 let now = Instant::now();
+                 for slot in self
+                     .dock_media
+@@ -304,15 +329,15 @@ impl App {
+     fn sync_main_media(&mut self) {
+         let shown = self.dock_media_active() && self.cards_allowed();
+         let Some(stage) = self.stage.as_ref().filter(|_| shown) else {
+-            self.suspend_dock_media();
++            self.release_primary_media();
+             return;
+         };
+         let Some(placement) = stage.places.get(DockWidget::Media) else {
+-            self.suspend_dock_media();
++            self.release_primary_media();
+             return;
+         };
+         let Some(track) = self.dock_media.last_track.clone() else {
+-            self.suspend_dock_media();
++            self.release_primary_media();
+             return;
+         };
+ 
+@@ -327,7 +352,7 @@ impl App {
+             style: muelle_config::WeatherStyle::Glass,
+         };
+         if key.visible_bounds().is_none() {
+-            self.suspend_dock_media();
++            self.release_primary_media();
+             return;
+         }
+ 
+@@ -335,7 +360,7 @@ impl App {
+             && card.key.same_surface(key)
+         {
+             if let Err(error) = card.reposition(key) {
+-                self.suspend_dock_media();
++                self.release_primary_media();
+                 crate::recovery::graphics_error(&error);
+                 muelle_shell::log::line(&format!("posición tarjeta multimedia: {error:#}"));
+             }
+@@ -348,23 +373,20 @@ impl App {
+                 }
+             };
+             if let Err(error) = result {
+-                self.suspend_dock_media();
++                self.release_primary_media();
+                 crate::recovery::graphics_error(&error);
+                 muelle_shell::log::line(&format!("tarjeta multimedia del dock: {error:#}"));
+                 return;
+             }
+             self.dock_media.progress_slot = face.take_progress_slot();
+-            self.dock_media.drawn_track = Some(track.clone());
+             self.queue_weather_graphics_trim();
+         }
+     }
+ 
+     fn sync_dock_media_progress(&mut self) {
+-        let shown = self.dock_media.card.is_some() || self.mirrors_show(DockWidget::Media);
+-        let visible = shown || self.dock_media.popup.is_some();
+-        if let Some(watch) = &self.dock_media.watch {
+-            watch.show_progress_for(media::PROGRESS_DOCK, visible);
+-        }
++        let shown = self
++            .dock_media
++            .sync_subscription(self.mirrors_show(DockWidget::Media));
+         let ticking = shown
+             && (self.dock_media.progress_slot.is_some() || self.mirror_progress().next().is_some())
+             && self
+@@ -406,23 +428,11 @@ impl App {
+         Ok(())
+     }
+ 
+-    pub(super) fn suspend_dock_media(&mut self) {
+-        // Both go: the popup hangs from the card.
+-        let card = self.dock_media.card.take();
+-        let popup = self
+-            .popup_screen
+-            .is_none()
+-            .then(|| self.dock_media.popup.take())
+-            .flatten();
+-        let released = card.is_some() || popup.is_some();
+-        drop((popup, card));
+-        self.dock_media.progress_slot = None;
+-        self.dock_media.drawn_track = None;
+-        self.clock.drag = self
+-            .clock
+-            .drag
+-            .take()
+-            .filter(|drag| drag.widget != DockWidget::Media);
++    /// Explicitly disabling the media widget ends its subscription even
++    /// when old mirror windows have not been removed yet.
++    fn suspend_dock_media(&mut self) {
++        self.release_primary_media();
++        self.dock_media.popup = None;
+         if self.dock_media.progress_timer {
+             self.dock_media.progress_timer = false;
+             unsafe {
+@@ -432,6 +442,15 @@ impl App {
+         if let Some(watch) = &self.dock_media.watch {
+             watch.show_progress_for(media::PROGRESS_DOCK, false);
+         }
++    }
++
++    fn release_primary_media(&mut self) {
++        let released = self.dock_media.release_primary(self.popup_screen.is_none());
++        self.clock.drag = self
++            .clock
++            .drag
++            .take()
++            .filter(|drag| drag.widget != DockWidget::Media);
+         if released {
+             self.queue_weather_graphics_trim();
+         }
+@@ -668,3 +687,67 @@ impl App {
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn mirror_only_progress_does_not_retrigger_media_or_rebuild_the_surface() {
++        let mut track = Track::test_fixture();
++        let watch = Arc::new(media::Watch::test_snapshot(track.clone()));
++        let mut state = State {
++            watch: Some(watch.clone()),
++            ..State::default()
++        };
++        state.set_track(track.clone());
++        let revision = state.revision;
++        assert!(state.sync_subscription(true));
++        assert!(watch.take_timeline_event());
++        for step in 0..10_000 {
++            track.timeline = track
++                .timeline
++                .map(|t| t.preview(f64::from(step) / 10_000.0));
++            state.set_track(track.clone());
++            state.release_primary(true);
++            assert!(state.sync_subscription(true));
++            assert!(!watch.take_timeline_event());
++            assert_eq!(state.revision, revision);
++        }
++        assert!(!state.sync_subscription(false));
++        assert!(watch.take_timeline_event());
++        assert!(!state.sync_subscription(false));
++        assert!(!watch.take_timeline_event());
++    }
++
++    #[test]
++    fn mirror_transition_respects_the_menu_bar_and_real_content_changes() {
++        let mut track = Track::test_fixture();
++        let watch = Arc::new(media::Watch::test_snapshot(track.clone()));
++        let mut state = State {
++            watch: Some(watch.clone()),
++            ..State::default()
++        };
++        watch.show_progress(true);
++        assert!(watch.take_timeline_event());
++        for mirrored in [false, true, true, false] {
++            state.release_primary(true);
++            assert_eq!(state.sync_subscription(mirrored), mirrored);
++            assert!(!watch.take_timeline_event());
++        }
++        watch.show_progress(false);
++        assert!(watch.take_timeline_event());
++        state.set_track(track.clone());
++        let before = state.revision;
++        track.title.push('!');
++        state.set_track(track.clone());
++        assert_eq!(state.revision, before + 1);
++        track.playing = false;
++        state.set_track(track.clone());
++        assert_eq!(state.revision, before + 2);
++        track.timeline = None;
++        state.set_track(track.clone());
++        state.set_track(track);
++        assert_eq!(state.revision, before + 3);
++    }
++}
+diff --git a/apps/dock/src/app/events.rs b/apps/dock/src/app/events.rs
+index 52e8938538ad9043e8839d929e501b68e9014932..d5d14c134513efb10c939b6fa2cdd4c7c645a627 100644
+--- a/apps/dock/src/app/events.rs
++++ b/apps/dock/src/app/events.rs
+@@ -93,6 +93,17 @@ pub(super) unsafe extern "system" fn on_win_event(
+     if object != OBJID_WINDOW.0 {
+         return;
+     }
++    // Win+D can report the desktop before the minimize animation finishes.
++    // Queue independently of the app borrow and the fullscreen polling timer.
++    if event == EVENT_SYSTEM_MINIMIZESTART
++        || (event == EVENT_SYSTEM_FOREGROUND && tracker::is_wallpaper(hwnd))
++    {
++        let dock = main_window();
++        if !dock.is_invalid() {
++            // SAFETY: A single coalesced timer on our own window.
++            unsafe { SetTimer(Some(dock), super::DESKTOP_SETTLED_TIMER, 420, None) };
++        }
++    }
+     if event == EVENT_SYSTEM_MINIMIZESTART {
+         with_app("minimizar", |app| app.on_minimize_start(hwnd.0 as isize));
+     } else if event == EVENT_SYSTEM_MINIMIZEEND {
+@@ -1177,6 +1188,13 @@ pub(super) unsafe extern "system" fn wndproc(
+         WM_TIMER if w.0 == SWITCHER_TIMER => {
+             with_app("Alt+Tab", App::check_task_switcher);
+         }
++        WM_TIMER if w.0 == super::DESKTOP_SETTLED_TIMER => {
++            // SAFETY: This window owns the one-shot timer.
++            unsafe {
++                let _ = KillTimer(Some(hwnd), super::DESKTOP_SETTLED_TIMER);
++            }
++            with_app("restaurar escritorio", App::desktop_settled);
++        }
+         WM_TIMER if w.0 == FULLSCREEN_TIMER => {
+             with_app("pantalla completa", App::update_fullscreen);
+         }
+diff --git a/apps/dock/src/app/mirrors.rs b/apps/dock/src/app/mirrors.rs
+index c6faf180999a4783c501977dd825c9daf97d7e08..c5b7a97fc759f4d1cdb9bbf40b265fc6ff51a8f8 100644
+--- a/apps/dock/src/app/mirrors.rs
++++ b/apps/dock/src/app/mirrors.rs
+@@ -153,7 +153,11 @@ impl DockMirror {
+                 .CreateDesktopWindowTarget(visual, true)?
+         };
+         system::set_window_transitions(visual.0 as isize, false);
+-        let appbar = AppBar::register(visual, APPBAR_CALLBACK);
++        let appbar = if cfg!(test) {
++            None
++        } else {
++            AppBar::register(visual, APPBAR_CALLBACK)
++        };
+         Ok(Self {
+             screen,
+             visual,
+@@ -771,6 +775,75 @@ impl App {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    #[ignore = "Offscreen Windows composition fixture, no shell registration or media commands"]
++    fn native_fullscreen_primary_keeps_mirror_media_subscription() -> Result<()> {
++        use crate::app::visibility::tests::{Fixture, queue};
++        use crate::media::{Track, Watch};
++        use muelle_config::DockWidget;
++        use std::sync::Arc;
++
++        let _queue = queue()?;
++        let mut fixture = Fixture::new()?;
++        let app = &mut fixture.app;
++        app.config.weather = false;
++        app.config.menu_bar = false;
++        app.config.menu_bar_local_music = false;
++        app.config.dock_all_displays = true;
++        app.config.dock_music = true;
++        app.config.mascot = false;
++        app.fullscreen = true;
++        app.entries.push(Entry {
++            kind: muelle_core::layout::ItemKind::Icon,
++            id: None,
++            role: Role::Start,
++            running: false,
++            members: Vec::new(),
++        });
++        let watch = Arc::new(Watch::test_snapshot(Track::test_fixture()));
++        app.dock_media.watch = Some(watch.clone());
++        app.sync_media_watch();
++        let screen = RECT {
++            left: -32000,
++            top: -32000,
++            right: -29440,
++            bottom: -30560,
++        };
++        let monitor = Monitor {
++            screen,
++            work_left: screen.left,
++            work_top: screen.top,
++            work_right: screen.right,
++            work_bottom: screen.bottom,
++            scale: 1.0,
++        };
++        app.dock_mirrors
++            .push(DockMirror::create(&app.gfx, screen, 24.0)?);
++        app.refresh_dock_mirror(0, monitor)?;
++        app.sync_dock_media();
++        assert!(app.mirrors_show(DockWidget::Media));
++        assert!(app.dock_media.card.is_none());
++        assert!(watch.take_timeline_event());
++        let revision = app.dock_media_track().map(|t| t.0);
++        assert!(revision.is_some());
++        for _ in 0..1000 {
++            app.media_changed()?;
++            assert!(!watch.take_timeline_event());
++            assert_eq!(app.dock_media_track().map(|t| t.0), revision);
++        }
++        app.dock_mirrors[0].fullscreen = true;
++        app.sync_dock_media();
++        assert!(!app.mirrors_show(DockWidget::Media));
++        assert!(watch.take_timeline_event());
++        app.dock_mirrors[0].fullscreen = false;
++        app.sync_dock_media();
++        assert!(app.mirrors_show(DockWidget::Media));
++        assert!(watch.take_timeline_event());
++        app.media_changed()?;
++        assert!(!watch.take_timeline_event());
++        Ok(())
++    }
++
+     #[test]
+     fn mirror_visual_window_is_click_through_across_processes() -> Result<()> {
+         use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
+diff --git a/apps/dock/src/app/preferences.rs b/apps/dock/src/app/preferences.rs
+index 3afc04e019ef1cec9eb2c23835f44e462508594b..8d41113a2be9fd4d17c0d2e80717f4d723681fe3 100644
+--- a/apps/dock/src/app/preferences.rs
++++ b/apps/dock/src/app/preferences.rs
+@@ -241,7 +241,9 @@ impl App {
+                 return Ok(());
+             }
+         }
+-        if config.start_icon != self.config.start_icon {
++        if config.start_icon != self.config.start_icon
++            || config.search.launchpad() != self.config.search.launchpad()
++        {
+             self.redraw_start();
+         }
+         // Slider input affects the Dock alone. Reconfiguring and redrawing the
+@@ -490,7 +492,7 @@ impl App {
+                 })
+                 .and_then(|()| {
+                     let covered = primary_monitor()
+-                        .is_some_and(|monitor| tracker::foreground_is_fullscreen(monitor.screen));
++                        .is_some_and(|monitor| tracker::display_is_fullscreen(monitor.screen));
+                     bar.set_visible(!covered)
+                 })
+                 .and_then(|()| {
+diff --git a/apps/dock/src/app/visibility.rs b/apps/dock/src/app/visibility.rs
+index 2604c49d7ba7d8e2f646fdf248ebe0aa893b3410..de228185cc3f23765d6807f20bfb83bef4e6e531 100644
+--- a/apps/dock/src/app/visibility.rs
++++ b/apps/dock/src/app/visibility.rs
+@@ -16,7 +16,10 @@ use windows::{
+         Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
+         UI::{
+             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
+-            WindowsAndMessaging::{GetCursorPos, KillTimer, PostMessageW, SetTimer},
++            WindowsAndMessaging::{
++                GetCursorPos, IsIconic, IsWindowVisible, KillTimer, PostMessageW,
++                SW_SHOWNOACTIVATE, SetTimer, ShowWindow,
++            },
+         },
+     },
+     core::BOOL,
+@@ -110,6 +113,31 @@ pub(super) fn rects_overlap(a: RECT, b: RECT) -> bool {
+         && b.top < a.bottom
+ }
+ 
++/// What shows of the app windows on screen in this virtual desktop:
++/// none minimized or on another desktop. Asked only with the desktop
++/// in front (see `desktop_overlap`).
++fn shown_windows(
++    windows: &[tracker::TrackedWindow],
++    stack: &tracker::WindowStack,
++    screen: RECT,
++) -> Vec<RECT> {
++    // The tracked minimize flag can lag the desktop transition. visible_rect
++    // checks IsIconic live; also exclude hidden windows and those behind Explorer.
++    let above: std::collections::HashSet<_> =
++        stack.above(screen).iter().map(|h| h.0 as isize).collect();
++    windows
++        .iter()
++        .filter(|window| {
++            let hwnd = HWND(window.hwnd as *mut _);
++            // SAFETY: Read-only query of a tracked top-level window.
++            above.contains(&window.hwnd)
++                && unsafe { IsWindowVisible(hwnd).as_bool() }
++                && !tracker::is_cloaked(hwnd)
++        })
++        .filter_map(|window| tracker::visible_rect(window.hwnd))
++        .collect()
++}
++
+ impl App {
+     pub(super) fn hide_if_unused(&mut self) -> Result<()> {
+         // The other displays' Docks decide alone: what holds this one out
+@@ -193,11 +221,7 @@ impl App {
+             .then(|| tracker::visible_rect(front));
+         let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
+         let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
+-        let shown = if desktop {
+-            self.shown_windows()
+-        } else {
+-            Vec::new()
+-        };
++        let shown = desktop.then(|| tracker::WindowStack::read());
+         let menus = self.menu_open || self.start_open;
+         let (popup_open, popup_screen) = (self.card_popup_open(), self.popup_screen);
+         let omega = self.config.dock_auto_hide_speed.omega();
+@@ -212,8 +236,11 @@ impl App {
+                 width: stage.layout.width,
+                 height: stage.layout.height,
+             });
+-            let overlap = if desktop {
+-                Some(desktop_overlap(dock, &shown))
++            let overlap = if let Some(stack) = &shown {
++                Some(desktop_overlap(
++                    dock,
++                    &shown_windows(&self.windows, stack, mirror.screen),
++                ))
+             } else {
+                 front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect))
+             };
+@@ -656,17 +683,6 @@ impl App {
+         Ok(())
+     }
+ 
+-    /// What shows of the app windows on screen in this virtual desktop:
+-    /// none minimized or on another desktop. Asked only with the desktop
+-    /// in front (see `desktop_overlap`).
+-    fn shown_windows(&self) -> Vec<RECT> {
+-        self.windows
+-            .iter()
+-            .filter(|window| !window.minimized && !tracker::is_cloaked(HWND(window.hwnd as *mut _)))
+-            .filter_map(|window| tracker::visible_rect(window.hwnd))
+-            .collect()
+-    }
+-
+     pub(super) fn update_smart_hiding(&mut self) -> Result<()> {
+         // Paused under automatic hiding: no competing overlap controller and
+         // no native geometry query for a policy that cannot affect visibility.
+@@ -684,7 +700,14 @@ impl App {
+                 // into the dock must not hide it.
+                 let desktop = tracker::is_wallpaper(HWND(front as *mut _));
+                 let app_overlap = if desktop {
+-                    Some(desktop_overlap(dock, &self.shown_windows()))
++                    Some(desktop_overlap(
++                        dock,
++                        &shown_windows(
++                            &self.windows,
++                            &tracker::WindowStack::read(),
++                            stage.key.screen,
++                        ),
++                    ))
+                 } else {
+                     self.windows
+                         .iter()
+@@ -707,6 +730,50 @@ impl App {
+         Ok(())
+     }
+ 
++    /// One delayed check after Show Desktop. Never raise over an app the user
++    /// has already returned to, or over a game still covering this display.
++    pub(super) fn desktop_settled(&mut self) -> Result<()> {
++        let desktop = || tracker::is_wallpaper(HWND(tracker::foreground_window() as *mut _));
++        if !desktop() {
++            return Ok(());
++        }
++        self.update_fullscreen()?;
++        if !desktop() || self.fullscreen {
++            return Ok(());
++        }
++        if let Some(bar) = &mut self.menubar {
++            if let Err(error) = bar.restore_on_desktop() {
++                muelle_shell::log::line(&format!("desktop: menu bar restore: {error:#}"));
++            }
++        }
++        if let Some(monitor) = self.dock_monitor()
++            && !tracker::display_is_fullscreen(monitor.screen)
++            && desktop()
++        {
++            self.restore_desktop_dock()?;
++        }
++        Ok(())
++    }
++
++    fn restore_desktop_dock(&mut self) -> Result<()> {
++        if self.fullscreen || self.stage.is_none() {
++            return Ok(());
++        }
++        self.hide_if_unused()?;
++        for hwnd in [self.input, self.visual] {
++            // SAFETY: Both HWNDs belong to this UI thread. Never take focus.
++            unsafe {
++                if IsIconic(hwnd).as_bool() {
++                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
++                }
++            }
++        }
++        // Reassert the complete z-order and SHOWWINDOW even if the cached
++        // fullscreen and slide state were already correct.
++        self.place_windows()?;
++        self.render()
++    }
++
+     pub(super) fn update_fullscreen(&mut self) -> Result<()> {
+         if self.flush_display_apps() {
+             self.refresh()?;
+@@ -720,12 +787,9 @@ impl App {
+         let Some(monitor) = primary_monitor() else {
+             return Ok(());
+         };
+-        let bar_fullscreen = tracker::foreground_is_fullscreen(monitor.screen);
+-        // The bar follows what its display shows, not only the window in
+-        // front: a game or video stays full screen while the user works on
+-        // another display.
+-        let bar_display_fullscreen =
+-            bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
++        let coverage = tracker::display_coverage(monitor.screen);
++        let bar_fullscreen = coverage == tracker::DisplayCoverage::Foreground;
++        let bar_display_fullscreen = coverage != tracker::DisplayCoverage::Clear;
+         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
+         let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
+         let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
+@@ -787,12 +851,12 @@ impl App {
+         }
+         // Windows sometimes omits the shell event when a full-screen app
+         // closes or switches desktops. Poll only while our UI is hidden.
+-        // SAFETY: `self.input` is a live window on this UI thread.
++        let recheck = fullscreen
++            || (bar_display_fullscreen && self.desktop_corner.is_some())
++            || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some());
++        // SAFETY: The timer belongs to the Dock input window.
+         unsafe {
+-            if fullscreen
+-                || (bar_display_fullscreen && self.desktop_corner.is_some())
+-                || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some())
+-            {
++            if recheck {
+                 SetTimer(
+                     Some(self.input),
+                     FULLSCREEN_TIMER,
+@@ -842,10 +906,7 @@ impl App {
+                 stage.scene.set_shimmer_visible(self.dock_on_screen())?;
+             }
+         }
+-        if !fullscreen
+-            && (!bar_display_fullscreen || self.desktop_corner.is_none())
+-            && (!bar_fullscreen || self.menubar.is_none())
+-        {
++        if !recheck {
+             // SAFETY: This UI thread owns the timer.
+             unsafe {
+                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
+@@ -867,8 +928,7 @@ impl App {
+         let Some(monitor) = primary_monitor() else {
+             return;
+         };
+-        let fullscreen = tracker::foreground_is_fullscreen(monitor.screen)
+-            || tracker::display_is_fullscreen(monitor.screen);
++        let fullscreen = tracker::display_is_fullscreen(monitor.screen);
+         self.sync_desktop_corner_state(monitor, !fullscreen);
+     }
+ 
+diff --git a/apps/dock/src/app/visibility/tests.rs b/apps/dock/src/app/visibility/tests.rs
+index ef9261bcf12c43a9e2fc806121fadc888032d749..229f880911ef6443eb5e97be09d3c1958698dec7 100644
+--- a/apps/dock/src/app/visibility/tests.rs
++++ b/apps/dock/src/app/visibility/tests.rs
+@@ -385,6 +385,58 @@ fn native_single_monitor_hiding_keeps_an_independent_reveal_observer() -> Result
+     Ok(())
+ }
+ 
++#[test]
++#[ignore = "Native hiding regression; only hidden test-owned windows, no user settings writes"]
++fn native_desktop_restores_externally_hidden_dock_without_activation() -> Result<()> {
++    use windows::Win32::{
++        Foundation::RECT,
++        UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, SW_HIDE, ShowWindow},
++    };
++    let _queue = queue()?;
++    let mut fixture = Fixture::new()?;
++    let app = &mut fixture.app;
++    quiet_dock(app);
++    app.config.auto_hide = false;
++    app.config.smart_hide = true;
++    app.config.show_start = true;
++    app.refresh()?;
++    let stage = app.stage.as_mut().expect("test dock");
++    let offscreen = RECT {
++        left: -30000,
++        top: -30000,
++        right: -29700,
++        bottom: -29900,
++    };
++    stage.window_zone = offscreen;
++    stage.hover_zone = offscreen;
++    stage.rest_zone = offscreen;
++    stage.edge_zone = offscreen;
++    app.desktop_corner = None;
++    let visible = |h| unsafe { IsWindowVisible(h).as_bool() };
++    // Keep both test windows offscreen and never activate them.
++    let front = unsafe { GetForegroundWindow() };
++    app.restore_desktop_dock()?;
++    assert!(!visible(app.input) && !visible(app.visual));
++    app.fullscreen = false;
++    app.slide = Spring::at(0.0, 24.0);
++    app.place_windows()?;
++    for h in [app.input, app.visual] {
++        assert!(visible(h));
++        unsafe {
++            let _ = ShowWindow(h, SW_HIDE);
++        }
++        assert!(!visible(h));
++    }
++    app.restore_desktop_dock()?;
++    assert!(visible(app.input) && visible(app.visual));
++    assert_eq!(app.slide.target, 0.0);
++    app.config.auto_hide = true;
++    app.restore_desktop_dock()?;
++    assert_eq!(app.slide.target, 1.0);
++    assert_eq!(unsafe { GetForegroundWindow() }, front);
++    Ok(())
++}
++
+ #[test]
+ #[ignore = "Native hiding regression; only hidden test-owned windows, no user settings writes"]
+ fn native_hiding_reconciles_all_modes_when_the_desktop_returns() -> Result<()> {
+diff --git a/apps/dock/src/gfx/start.rs b/apps/dock/src/gfx/start.rs
+index 487b3f8153290fa556b1e9cdf776e7886d4006cd..cb297bdd19944d073ab06d7d5a8afc40805ca034 100644
+--- a/apps/dock/src/gfx/start.rs
++++ b/apps/dock/src/gfx/start.rs
+@@ -1,5 +1,4 @@
+-//! The Start button's two pictures on the Dock (`StartIcon`): the white
+-//! Windows logo on a blue tile, or the logo alone in light greys.
++//! The Dock's Launchpad tile and the two native Start button variants.
+ 
+ use super::*;
+ use windows::Win32::Graphics::Direct2D::D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES;
+@@ -15,6 +14,87 @@ const fn hex(value: u32) -> D2D1_COLOR_F {
+ }
+ 
+ impl Gfx {
++    /// Draw the grid once at the magnified icon size, using the Dock tile inset.
++    pub fn launchpad_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
++        let size = side as f32;
++        let inset = size * margin;
++        let span = size - 2.0 * inset;
++        self.draw(side, side, |dc| {
++            // SAFETY: Each brush and its geometry live through the fill call.
++            let square =
++                |x: f32, y: f32, width: f32, radius: f32, start: u32, end: u32| -> Result<()> {
++                    let stops = [
++                        D2D1_GRADIENT_STOP {
++                            position: 0.0,
++                            color: hex(start),
++                        },
++                        D2D1_GRADIENT_STOP {
++                            position: 1.0,
++                            color: hex(end),
++                        },
++                    ];
++                    unsafe {
++                        let collection = dc.CreateGradientStopCollection(
++                            &stops,
++                            D2D1_COLOR_SPACE_SRGB,
++                            D2D1_COLOR_SPACE_SRGB,
++                            D2D1_BUFFER_PRECISION_8BPC_UNORM,
++                            D2D1_EXTEND_MODE_CLAMP,
++                            D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
++                        )?;
++                        let gradient = dc.CreateLinearGradientBrush(
++                            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
++                                startPoint: Vector2 { X: x, Y: y },
++                                endPoint: Vector2 { X: x, Y: y + width },
++                            },
++                            None,
++                            &collection,
++                        )?;
++                        dc.FillRoundedRectangle(
++                            &D2D1_ROUNDED_RECT {
++                                rect: D2D_RECT_F {
++                                    left: x,
++                                    top: y,
++                                    right: x + width,
++                                    bottom: y + width,
++                                },
++                                radiusX: radius,
++                                radiusY: radius,
++                            },
++                            &gradient,
++                        );
++                    }
++                    Ok(())
++                };
++            square(inset, inset, span, span * 0.225, 0xffffff, 0xdce4f0)?;
++            let colors = [
++                (0xff8173, 0xf53652),
++                (0xffc65a, 0xff8516),
++                (0xffe56b, 0xffb706),
++                (0x70e887, 0x19b961),
++                (0x54dfef, 0x00a5d9),
++                (0x58afff, 0x1864ef),
++                (0x9992ff, 0x5545d7),
++                (0xd88bff, 0x993bdf),
++                (0xff82b5, 0xf02b7b),
++            ];
++            let block = span * 0.203;
++            let step = span * 0.263;
++            let origin = (size - block) / 2.0 - step;
++            for (i, (start, end)) in colors.into_iter().enumerate() {
++                square(
++                    origin + (i % 3) as f32 * step,
++                    origin + (i / 3) as f32 * step,
++                    block,
++                    block * 0.28,
++                    start,
++                    end,
++                )?;
++            }
++            Ok(())
++        })
++    }
++
+     /// `margin`: the tile's inset as a fraction of `side`, matching the other
+     /// tiles while every icon is on one (`tiles::inset_for`).
+     /// `logo_fraction`: the Windows logo's side as a fraction of `side`.
+diff --git a/apps/dock/src/media.rs b/apps/dock/src/media.rs
+index 1c45d236c8ae7726fc8fdc5444f2602a1b757a71..52319c3c48ba1637884c1b0dd580e4818cebea29 100644
+--- a/apps/dock/src/media.rs
++++ b/apps/dock/src/media.rs
+@@ -419,6 +419,11 @@ struct Requests {
+ }
+ 
+ impl Watch {
++    #[cfg(test)]
++    pub(crate) fn take_timeline_event(&self) -> bool {
++        self.events.dirty.fetch_and(!TIMELINE, Ordering::AcqRel) & TIMELINE != 0
++    }
++
+     #[cfg(test)]
+     pub fn test_snapshot(track: Track) -> Self {
+         let (wake, _inbox) = mpsc::sync_channel(1);
+diff --git a/apps/dock/src/menubar/island_tests.rs b/apps/dock/src/menubar/island_tests.rs
+index 604a542661a4a4c6f1407c8445f5288434bfaa37..338ba96ced246084b1d428a45101542bd1532300 100644
+--- a/apps/dock/src/menubar/island_tests.rs
++++ b/apps/dock/src/menubar/island_tests.rs
+@@ -1,5 +1,55 @@
+ use super::*;
+ 
++#[test]
++#[ignore = "Offscreen test bar only, no work area reservation"]
++fn native_desktop_restores_menu_bar_after_external_hide() -> Result<()> {
++    use windows::Win32::{
++        System::WinRT::{
++            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
++            DispatcherQueueOptions,
++        },
++        UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, SW_HIDE, ShowWindow},
++    };
++    let _queue = unsafe {
++        CreateDispatcherQueueController(DispatcherQueueOptions {
++            dwSize: size_of::<DispatcherQueueOptions>() as u32,
++            threadType: DQTYPE_THREAD_CURRENT,
++            apartmentType: DQTAT_COM_STA,
++        })?
++    };
++    let gfx = Gfx::new()?;
++    let bounds = RECT {
++        left: -30000,
++        top: -30000,
++        right: -29500,
++        bottom: -29970,
++    };
++    let mut bar = MenuBar::create_mirror(&gfx, bounds, false, MenuBarWidgets::default())?;
++    bar.appbar = None;
++    bar.bounds = bounds;
++    let active = unsafe { GetForegroundWindow() };
++    let shown = |h| unsafe { IsWindowVisible(h).as_bool() };
++    bar.place()?;
++    assert!(shown(bar.hwnd));
++    unsafe {
++        let _ = ShowWindow(bar.hwnd, SW_HIDE);
++    }
++    // Mimic a shell transition that left the logical visibility untouched.
++    bar.set_visible(true)?;
++    assert!(!shown(bar.hwnd));
++    bar.restore_on_desktop()?;
++    assert!(shown(bar.hwnd));
++    bar.set_visible(false)?;
++    bar.restore_on_desktop()?;
++    assert!(!shown(bar.hwnd));
++    bar.set_auto_hide(true)?;
++    bar.set_visible(true)?;
++    bar.restore_on_desktop()?;
++    assert!(!shown(bar.hwnd));
++    assert_eq!(unsafe { GetForegroundWindow() }, active);
++    Ok(())
++}
++
+ #[test]
+ #[ignore = "Native Composition objects only; no visible window, player commands or audio capture"]
+ fn native_music_levels_update_existing_bars_without_rebuilding() -> Result<()> {
+diff --git a/apps/dock/src/menubar/visibility.rs b/apps/dock/src/menubar/visibility.rs
+index eb07e6da6c3754ce4cfc9e22f3daafa0909ef6d1..8f54ebff441107bb6d048d78540527440d3654f1 100644
+--- a/apps/dock/src/menubar/visibility.rs
++++ b/apps/dock/src/menubar/visibility.rs
+@@ -734,6 +734,38 @@ impl MenuBar {
+         (self.visible && self.reserves()).then_some(self.bounds)
+     }
+ 
++    /// Explorer may have hidden, minimized or lowered the window behind
++    /// our back. Preserve intentional hiding and avoid re-registering the bar.
++    pub(crate) fn restore_on_desktop(&mut self) -> Result<()> {
++        use windows::Win32::UI::WindowsAndMessaging::{
++            IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
++        };
++        if !self.visible || (self.auto_hide && !self.revealed) {
++            return Ok(());
++        }
++        // SAFETY: The bar runs on its own HWND thread. No activation.
++        unsafe {
++            if IsIconic(self.hwnd).as_bool() {
++                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
++            }
++            if !IsWindowVisible(self.hwnd).as_bool() {
++                // place() skips SHOWWINDOW on a cache hit.
++                self.placed_window = None;
++                return self.place();
++            }
++            SetWindowPos(
++                self.hwnd,
++                Some(HWND_TOPMOST),
++                0,
++                0,
++                0,
++                0,
++                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
++            )?;
++        }
++        Ok(())
++    }
++
+     /// Positions the window and reserves (or frees) its strip of the screen.
+     pub(super) fn place(&mut self) -> Result<()> {
+         self.sync_progress_watch();
+diff --git a/crates/muelle-search/src/app.rs b/crates/muelle-search/src/app.rs
+index e7537d9de38a4428cd338659599d1086013158dc..add6623d012a4f5d7444f30a807015e4cf9e8c5c 100644
+--- a/crates/muelle-search/src/app.rs
++++ b/crates/muelle-search/src/app.rs
+@@ -145,7 +145,9 @@ fn spawn_indexer(window: HWND) -> (Sender<(u64, index::Options)>, Receiver<Index
+             // On failure, keep whatever list of apps we already have.
+             if let Ok(apps) = index::apps() {
+                 publish(IndexUpdate::Apps(apps.clone()));
+-                publish(IndexUpdate::Categories(categories::read(&apps)));
++                if !crate::launchpad::APP_GRID {
++                    publish(IndexUpdate::Categories(categories::read(&apps)));
++                }
+             }
+             let files = index::files(&request.1);
+             if !publish(IndexUpdate::Files(request.0, files)) {
+@@ -822,9 +824,14 @@ impl App {
+         }
+         // Asking for a definition works even when previews are turned off.
+         let define = matches!(query, Query::Define(_));
+-        let wanted = define || self.config.show_definitions;
++        let grid = self.launch.is_some();
++        let wanted = !grid && (define || self.config.show_definitions);
+         self.look_up(query.word().filter(|_| wanted), define);
+-        self.search_contents(query.content_search(self.config.show_contents));
++        self.search_contents(if grid {
++            None
++        } else {
++            query.content_search(self.config.show_contents)
++        });
+         self.compose();
+         self.selected = 0;
+     }
+@@ -913,19 +920,29 @@ impl App {
+         } else {
+             &unused
+         };
+-        let entries = Entries {
+-            apps: &self.apps,
+-            files: &self.files,
+-            narrowing: &mut self.narrowing,
++        self.rows = if let Some(launch) = &self.launch {
++            search::app_results(
++                &self.field.text(),
++                &launch.apps,
++                history,
++                self.max_rows,
++                self.strings.applications,
++            )
++        } else {
++            let entries = Entries {
++                apps: &self.apps,
++                files: &self.files,
++                narrowing: &mut self.narrowing,
++            };
++            search::search(
++                &self.field.text(),
++                entries,
++                history,
++                &self.config,
++                &extras,
++                self.only,
++            )
+         };
+-        self.rows = search::search(
+-            &self.field.text(),
+-            entries,
+-            history,
+-            &self.config,
+-            &extras,
+-            self.only,
+-        );
+         let has_files = self.rows.iter().any(|row| {
+             matches!(row.entry.kind, Kind::File | Kind::Folder) && row.entry.modified.is_some()
+         });
+@@ -1080,6 +1097,9 @@ impl App {
+ 
+     /// The category chips, which ordinary searches have.
+     fn chips(&self) -> Vec<(Kind, &'static str)> {
++        if self.launch.is_some() {
++            return Vec::new();
++        }
+         match Query::parse(&self.field.text()) {
+             Query::General(_) => search::categories(&self.config, self.strings),
+             _ => Vec::new(),
+diff --git a/crates/muelle-search/src/app/launch.rs b/crates/muelle-search/src/app/launch.rs
+index 1849e41dc222531a8afbe12371cbbf8d54050f07..0eff4893991c12b7473b433d28fabf9c48e0c5a9 100644
+--- a/crates/muelle-search/src/app/launch.rs
++++ b/crates/muelle-search/src/app/launch.rs
+@@ -75,9 +75,16 @@ pub(super) fn spawn_start_reader(window: HWND, message: u32) -> (Sender<()>, Rec
+             while incoming.try_recv().is_ok() {}
+             let view = StartView {
+                 pins: start_pins::pinned(),
+-                recent: launchpad::recent_files(RECOMMENDED),
+-                added: launchpad::added_lately(),
+-                by_category: categories::chosen_in_start(),
++                ..if launchpad::APP_GRID {
++                    StartView::default()
++                } else {
++                    StartView {
++                        recent: launchpad::recent_files(RECOMMENDED),
++                        added: launchpad::added_lately(),
++                        by_category: categories::chosen_in_start(),
++                        ..StartView::default()
++                    }
++                }
+             };
+             if outgoing.send(view).is_err() {
+                 break;
+@@ -236,7 +243,11 @@ impl App {
+             selected: None,
+             popup: None,
+             confirming: None,
+-            user: user_name(),
++            user: if launchpad::APP_GRID {
++                String::new()
++            } else {
++                user_name()
++            },
+             show_hidden: false,
+             hold: None,
+         });
+@@ -328,6 +339,14 @@ impl App {
+         let mut apps = launchpad::all_apps(&self.apps);
+         apps.retain(|app| !self.hidden.contains(&app.target));
+         let pinned = self.pinned_entries(&apps);
++        if launchpad::APP_GRID {
++            launchpad::pins_first(&mut apps, &pinned);
++            return apps
++                .iter()
++                .take(FIRST_PAGE)
++                .map(|e| launchpad::large(&e.target))
++                .collect();
++        }
+         let recommended = self.recommended(&apps);
+         let groups = self.groups(&apps);
+         let listed: Vec<&Entry> = if groups.is_empty() {
+@@ -383,7 +402,13 @@ impl App {
+         let Some(launch) = &mut self.launch else {
+             return;
+         };
++        if launchpad::APP_GRID {
++            launchpad::pins_first(&mut launch.apps, &pinned);
++        }
+         launch.pinned = pinned;
++        if launchpad::APP_GRID && launch.page >= launch.screen().pages {
++            launch.turn(0);
++        }
+         launch.recommended = recommended;
+         launch.groups = groups;
+         // The category being looked into may have emptied.
+@@ -659,11 +684,7 @@ impl App {
+         }
+         let mut items = self.choices(&entry.target, &entry.name, true);
+         if let Slot::Pinned(place) = slot {
+-            // Only among those that fit on the page.
+-            let shown = (launch.screen().cells.iter())
+-                .filter(|(slot, _)| matches!(slot, Slot::Pinned(_)))
+-                .count();
+-            let shifts = Shift::from(place, shown).into_iter();
++            let shifts = Shift::from(place, launch.pinned.len()).into_iter();
+             items.splice(..0, shifts.map(|to| Choice::Move(entry.target.clone(), to)));
+         }
+         Some(items)
+@@ -754,6 +775,9 @@ impl App {
+                 if let Some(launch) = &mut self.launch {
+                     let pinned = launch.pinned.iter().any(|e| e.target == target);
+                     self.pins.set(&launch.pinned, &target, !pinned);
++                    if !pinned {
++                        launch.page = 0;
++                    }
+                     launch.selected = None;
+                 }
+                 self.list_apps();
+@@ -762,6 +786,9 @@ impl App {
+             Choice::Move(target, to) => {
+                 if let Some(launch) = &mut self.launch {
+                     self.pins.shift(&launch.pinned, &target, to);
++                    if to == Shift::First {
++                        launch.page = 0;
++                    }
+                     launch.selected = None;
+                     launch.hold = None;
+                 }
+diff --git a/crates/muelle-search/src/launchpad.rs b/crates/muelle-search/src/launchpad.rs
+index c6fc144a2b7fbf50fe37969cfe347692843a95a3..e89f99f3454257d1f8e203425200a25ea7054597 100644
+--- a/crates/muelle-search/src/launchpad.rs
++++ b/crates/muelle-search/src/launchpad.rs
+@@ -160,6 +160,87 @@ impl Screen {
+     }
+ }
+ 
++/// Local layout. The upstream section layout stays available for comparison.
++pub const APP_GRID: bool = true;
++
++/// Keep the whole searchable list in display order. Pins are a prefix, not
++/// extra copies that take up space again later on another page.
++pub fn pins_first(apps: &mut [Entry], pins: &[Entry]) {
++    let order: std::collections::HashMap<_, _> = pins
++        .iter()
++        .enumerate()
++        .map(|(i, app)| (app.target.as_str(), i))
++        .collect();
++    apps.sort_by_key(|app| {
++        order
++            .get(app.target.as_str())
++            .copied()
++            .unwrap_or(usize::MAX)
++    });
++}
++
++/// One continuous grid, including when the pins alone span multiple pages.
++pub fn app_grid(width: f32, height: f32, pinned: usize, count: usize, page: usize) -> Screen {
++    let columns = (((width - 2.0 * SIDE) / CELL_WIDTH) as usize).clamp(1, MAX_COLUMNS);
++    let bottom = (height - BOTTOM).max(CONTENT_TOP + CELL_HEIGHT);
++    let rows = (((bottom - CONTENT_TOP) / CELL_HEIGHT) as usize).max(1);
++    let capacity = rows * columns;
++    let pages = count.div_ceil(capacity).max(1);
++    let page = page.min(pages - 1);
++    let mut screen = Screen {
++        pages,
++        ..Screen::default()
++    };
++    let bar = SEARCH_WIDTH.min(width);
++    screen.cells.push((
++        Slot::Search,
++        Area {
++            left: (width - bar) / 2.0,
++            top: SEARCH_TOP,
++            width: bar,
++            height: SEARCH_HEIGHT,
++        },
++    ));
++    let left = (width - columns as f32 * CELL_WIDTH) / 2.0;
++    let top = CONTENT_TOP + (bottom - CONTENT_TOP - rows as f32 * CELL_HEIGHT) * 0.5;
++    let first = page * capacity;
++    for i in first..count.min(first + capacity) {
++        let index = i - first;
++        let slot = if i < pinned {
++            Slot::Pinned(i)
++        } else {
++            Slot::App(i)
++        };
++        screen.cells.push((
++            slot,
++            Area {
++                left: left + (index % columns) as f32 * CELL_WIDTH,
++                top: top + (index / columns) as f32 * CELL_HEIGHT,
++                width: CELL_WIDTH,
++                height: CELL_HEIGHT,
++            },
++        ));
++    }
++    if pages > 1 {
++        let dot = 22.0;
++        let visible = pages.min(((width / dot) as usize).clamp(3, 21));
++        let start = page.saturating_sub(visible / 2).min(pages - visible);
++        let from = (width - visible as f32 * dot) / 2.0;
++        for i in 0..visible {
++            screen.cells.push((
++                Slot::Page(start + i),
++                Area {
++                    left: from + i as f32 * dot,
++                    top: bottom + 10.0,
++                    width: dot,
++                    height: dot,
++                },
++            ));
++        }
++    }
++    screen
++}
++
+ /// What goes under "All apps".
+ #[derive(Clone, Copy)]
+ pub enum Apps<'a> {
+@@ -519,7 +600,9 @@ pub fn all_apps<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<Entry>
+         .cloned()
+         .collect();
+     apps.sort_by_key(|e| e.name.to_lowercase());
+-    apps.dedup_by(|a, b| a.target.eq_ignore_ascii_case(&b.target));
++    // Aliases for a target can be far apart after the name sort.
++    let mut seen = std::collections::HashSet::new();
++    apps.retain(|app| seen.insert(app.target.to_ascii_lowercase()));
+     apps
+ }
+ 
+@@ -724,6 +807,69 @@ fn newest_first(mut found: Vec<(SystemTime, String)>) -> Vec<String> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn grid_pages_have_every_app_once_even_when_pins_span_pages() {
++        for (w, h) in [
++            (640., 480.),
++            (1280., 720.),
++            (1536., 864.),
++            (1920., 1080.),
++            (2560., 1440.),
++        ] {
++            let mut indices = Vec::new();
++            let pages = app_grid(w, h, 53, 257, 0).pages;
++            for page in 0..pages {
++                let layout = app_grid(w, h, 53, 257, page);
++                assert!(layout.headings.is_empty());
++                assert_eq!(layout.at(w / 2., SEARCH_TOP + 10.), Some(Slot::Search));
++                assert!(layout.area(Slot::Page(page)).is_some());
++                let before = indices.len();
++                for &(slot, area) in &layout.cells {
++                    assert_eq!(
++                        layout.at(area.left + area.width / 2., area.top + area.height / 2.),
++                        Some(slot)
++                    );
++                    assert!(
++                        area.left >= 0.
++                            && area.left + area.width <= w
++                            && area.top + area.height < h
++                    );
++                    match slot {
++                        Slot::Search | Slot::Page(_) => (),
++                        Slot::Pinned(i) if i < 53 => indices.push(i),
++                        Slot::App(i) if i >= 53 => indices.push(i),
++                        _ => panic!("unexpected slot {slot:?}"),
++                    }
++                }
++                assert!(indices.len() > before);
++            }
++            assert_eq!(indices, (0..257).collect::<Vec<_>>());
++        }
++        assert_eq!(app_grid(1280., 720., 0, 0, 5).cells.len(), 1);
++        let small = app_grid(1280., 720., 1, 2, 5);
++        assert_eq!(
++            small.neighbour(Some(Slot::Pinned(0)), 1, 0),
++            Some(Slot::App(1))
++        );
++    }
++
++    #[test]
++    fn grid_pins_keep_order_without_duplicate_targets() {
++        let items = [
++            Entry::new(Kind::App, "Alpha", "a"),
++            Entry::new(Kind::App, "Beta", "b"),
++            Entry::new(Kind::App, "Charlie", "c"),
++            Entry::new(Kind::App, "Duplicate", "A"),
++            Entry::new(Kind::App, "Echo", "e"),
++        ];
++        let mut apps = all_apps(&items);
++        pins_first(&mut apps, &[items[2].clone(), items[0].clone()]);
++        assert_eq!(
++            apps.iter().map(|e| e.target.as_str()).collect::<Vec<_>>(),
++            ["c", "a", "b", "e"]
++        );
++    }
++
+     #[test]
+     fn twelve_pins_take_two_rows_and_the_footer_stays_above_the_dock() {
+         let overlap = |a: &Area, b: &Area| {
+diff --git a/crates/muelle-search/src/search.rs b/crates/muelle-search/src/search.rs
+index 590eac72be9e7518fd4a06adc1f0aec2919fe6ae..cfe06bc193ad0a1cd7a15d43170280df2e8da4ad 100644
+--- a/crates/muelle-search/src/search.rs
++++ b/crates/muelle-search/src/search.rs
+@@ -634,6 +634,34 @@ fn entry_allowed(entry: &Entry, config: &SearchConfig) -> bool {
+     }
+ }
+ 
++/// Treat typed text as an application name, even if it looks like a web
++/// keyword, a calculation or a command. Only the visible grid is searched.
++pub fn app_results(
++    input: &str,
++    apps: &[Entry],
++    history: &History,
++    limit: usize,
++    section: &'static str,
++) -> Vec<Row> {
++    let query = input.trim().to_lowercase();
++    if query.is_empty() {
++        return Vec::new();
++    }
++    let prepared = PreparedQuery::new(&query, history);
++    let mut top = TopK::new(limit);
++    for entry in apps {
++        if entry.kind == Kind::App
++            && let Some(score) = match_score(&prepared, entry)
++        {
++            top.push(rank(&prepared, entry, history, score), entry);
++        }
++    }
++    top.items
++        .into_iter()
++        .map(|(_, e)| row(section, e.clone()))
++        .collect()
++}
++
+ fn category_results(
+     text: &str,
+     kind: Kind,
+@@ -1064,6 +1092,23 @@ mod tests {
+         assert!(rows.iter().all(|r| r.entry.kind == Kind::File));
+     }
+ 
++    #[test]
++    fn grid_search_is_local_and_treats_commands_as_app_names() {
++        let apps = [
++            app("\u{7f51}\u{6613}\u{4e91}\u{97f3}\u{4e50}"),
++            app("Visual Studio Code"),
++            app("1+2"),
++            file("vsc"),
++        ];
++        let find = |q: &str| app_results(q, &apps, &History::default(), 10, "Apps");
++        assert!(find(" ").is_empty());
++        assert!(find("yt cats").is_empty());
++        assert_eq!(find("VSC").len(), 1);
++        assert_eq!(find("VSC")[0].entry.name, "Visual Studio Code");
++        assert_eq!(find("1+2")[0].entry.name, "1+2");
++        assert_eq!(find("\u{7f51}\u{6613}")[0].entry.name, apps[0].name);
++    }
++
+     fn app(name: &str) -> Entry {
+         Entry::new(Kind::App, name, format!("shell:AppsFolder\\{name}"))
+     }
+diff --git a/crates/muelle-search/src/state.rs b/crates/muelle-search/src/state.rs
+index f54e457819034ab522ee44a011bacf024b9dbfca..2b8f3240ce987e4afe7921fecef24694fc627c37 100644
+--- a/crates/muelle-search/src/state.rs
++++ b/crates/muelle-search/src/state.rs
+@@ -49,6 +49,15 @@ pub struct Launch {
+ impl Launch {
+     pub fn screen(&self) -> Screen {
+         let (width, height) = (self.width, self.height);
++        if launchpad::APP_GRID {
++            return launchpad::app_grid(
++                width,
++                height,
++                self.pinned.len(),
++                self.apps.len(),
++                self.page,
++            );
++        }
+         if let Some(apps) = self.inside() {
+             let apps = Apps::List(apps.len());
+             let mut screen = launchpad::screen(width, height, 0, 0, apps, self.page);
+diff --git a/crates/muelle-shell/src/desktop_icons.rs b/crates/muelle-shell/src/desktop_icons.rs
+index 7b9553e5750584dc46a76b6afe961ed75c50677f..c783db972d1c6d104891fa4d7dad5cdc015ba1b9 100644
+--- a/crates/muelle-shell/src/desktop_icons.rs
++++ b/crates/muelle-shell/src/desktop_icons.rs
+@@ -389,27 +389,34 @@ impl Desktop {
+     }
+ }
+ 
+-/// The desktop's list view. Its host is under Progman, or under a WorkerW
+-/// once Windows has drawn the wallpaper behind it. Found by class, as asking
+-/// the view for its window is a call Windows refuses across processes.
+-fn desktop_list() -> Option<HWND> {
+-    // SAFETY: Read-only window lookups.
++/// Top-level desktop surface and its child view. Only the WorkerW that
++/// actually hosts DefView is a desktop, never another application's helper.
++pub(crate) fn desktop_view() -> Option<(HWND, HWND)> {
++    // SAFETY: Read-only lookups. Explorer may be restarting.
+     unsafe {
+-        let host = FindWindowExW(Some(GetShellWindow()), None, w!("SHELLDLL_DefView"), None)
+-            .ok()
+-            .or_else(|| {
+-                let mut worker = None;
+-                loop {
+-                    worker = Some(FindWindowExW(None, worker, w!("WorkerW"), None).ok()?);
+-                    if let Ok(host) = FindWindowExW(worker, None, w!("SHELLDLL_DefView"), None) {
+-                        return Some(host);
+-                    }
+-                }
+-            })?;
+-        FindWindowExW(Some(host), None, w!("SysListView32"), None).ok()
++        let shell = GetShellWindow();
++        if !shell.is_invalid()
++            && let Ok(view) = FindWindowExW(Some(shell), None, w!("SHELLDLL_DefView"), None)
++        {
++            return Some((shell, view));
++        }
++        let mut worker = None;
++        while let Ok(hwnd) = FindWindowExW(None, worker, w!("WorkerW"), None) {
++            if let Ok(view) = FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None) {
++                return Some((hwnd, view));
++            }
++            worker = Some(hwnd);
++        }
++        None
+     }
+ }
+ 
++fn desktop_list() -> Option<HWND> {
++    let (_, view) = desktop_view()?;
++    // SAFETY: A read-only lookup on the current desktop view.
++    unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), None).ok() }
++}
++
+ #[derive(Clone, Copy, Debug)]
+ struct Display {
+     screen: RECT,
+diff --git a/crates/muelle-shell/src/power.rs b/crates/muelle-shell/src/power.rs
+index 8e0c3f3941f4bba1898334788838c981282be5bd..cebf9e221a7143b604730bb7bea016feec26fb8e 100644
+--- a/crates/muelle-shell/src/power.rs
++++ b/crates/muelle-shell/src/power.rs
+@@ -52,7 +52,7 @@ impl SaverState {
+         // overwrite it. Windows can deliver both to each registered window.
+         let _ = self
+             .0
+-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
++            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                 (next >= ENERGY_OFF || current < ENERGY_OFF).then_some(next)
+             });
+     }
+diff --git a/crates/muelle-shell/src/tracker.rs b/crates/muelle-shell/src/tracker.rs
+index 7b1e1625ef517e4338b2f88efcdd34c77c112335..13badff0ae9f5dc24f099c2a56b640246a7e3f60 100644
+--- a/crates/muelle-shell/src/tracker.rs
++++ b/crates/muelle-shell/src/tracker.rs
+@@ -49,7 +49,8 @@ mod hidden;
+ pub use hidden::{has_hidden_main_window, hidden_main_windows};
+ 
+ pub use fullscreen::{
+-    display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
++    DisplayCoverage, WindowStack, display_coverage, display_is_fullscreen,
++    foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
+ };
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+diff --git a/crates/muelle-shell/src/tracker/fullscreen.rs b/crates/muelle-shell/src/tracker/fullscreen.rs
+index d11385aacb97b148498db40f8c39d6576e96d1b6..4c4b18d951c61079a7cca78f4ac1391f85545cba 100644
+--- a/crates/muelle-shell/src/tracker/fullscreen.rs
++++ b/crates/muelle-shell/src/tracker/fullscreen.rs
+@@ -7,9 +7,9 @@ use windows::{
+         System::Threading::GetCurrentProcessId,
+         UI::WindowsAndMessaging::{
+             EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
+-            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+-            IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+-            WS_MAXIMIZE,
++            GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
++            IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
++            WS_EX_TRANSPARENT, WS_MAXIMIZE,
+         },
+     },
+     core::BOOL,
+@@ -24,9 +24,13 @@ use super::{covers, is_cloaked, is_desktop, is_task_switcher, process_image};
+ /// bits in full screen, so measure their content instead of those styles.
+ #[must_use]
+ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
++    // SAFETY: Read-only foreground lookup.
++    foreground_covers(unsafe { GetForegroundWindow() }, screen)
++}
++
++fn foreground_covers(hwnd: HWND, screen: RECT) -> bool {
+     // SAFETY: Read-only queries on the foreground window.
+     unsafe {
+-        let hwnd = GetForegroundWindow();
+         if hwnd.is_invalid() || is_desktop(hwnd) || is_task_switcher(hwnd) {
+             return false;
+         }
+@@ -53,63 +57,139 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
+     }
+ }
+ 
+-/// Whether `screen` shows an app full screen, even when the user works on
+-/// another display. The window in front counts first; otherwise the top app
+-/// window on `screen` decides. Without this, clicking on one display brought
+-/// the menu bar back over a game or video still full screen on the other.
++/// The Dock follows focus. The menu bar also respects a full-screen
++/// application visible on a display without focus. Compute both together.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DisplayCoverage {
++    Clear,
++    Foreground,
++    Background,
++}
++
++#[must_use]
++pub fn display_coverage(screen: RECT) -> DisplayCoverage {
++    // SAFETY: Read-only snapshot of the foreground handle for this decision.
++    let front = unsafe { GetForegroundWindow() };
++    if foreground_covers(front, screen) {
++        return DisplayCoverage::Foreground;
++    }
++    let stack = WindowStack::read();
++    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, front))
++}
++
+ #[must_use]
+ pub fn display_is_fullscreen(screen: RECT) -> bool {
+-    foreground_is_fullscreen(screen)
+-        || top_window_on(screen).is_some_and(|hwnd| fullscreen_owner_chain(hwnd, screen))
+-}
+-
+-/// The highest window in z-order that shows on `screen` and could be an app
+-/// the user looks at: not ours, not a shell overlay, and not a tool, click-
+-/// through or always-on-top overlay window (unless that one fills the screen).
+-fn top_window_on(screen: RECT) -> Option<HWND> {
+-    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+-        // SAFETY: `list` points to the Vec below, alive for the whole
+-        // synchronous enumeration.
+-        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+-        true.into()
++    display_coverage(screen) != DisplayCoverage::Clear
++}
++
++/// Z-order is independent of input focus. Win+D may raise the desktop
++/// above a still-visible game; opening a flyout changes focus, not that order.
++pub struct WindowStack {
++    order: Vec<HWND>,
++    desktop: Option<(usize, RECT)>,
++}
++
++impl WindowStack {
++    pub fn read() -> Self {
++        unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
++            // SAFETY: `list` points to the Vec below, alive for the whole
++            // synchronous enumeration.
++            unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
++            true.into()
++        }
++        let mut all: Vec<HWND> = Vec::new();
++        // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
++        // top of the z-order down, and the Vec outlives the call.
++        unsafe {
++            let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
++            let desktop = crate::desktop_icons::desktop_view()
++                .map(|(host, _)| host)
++                .unwrap_or_else(|| GetShellWindow());
++            let mut rect = RECT::default();
++            let surface = (!desktop.is_invalid()
++                && IsWindowVisible(desktop).as_bool()
++                && !IsIconic(desktop).as_bool()
++                && !is_cloaked(desktop)
++                && GetWindowRect(desktop, &mut rect).is_ok()
++                && rect.left < rect.right
++                && rect.top < rect.bottom)
++                .then_some((desktop, rect));
++            Self::new(all, surface)
++        }
++    }
++
++    fn new(order: Vec<HWND>, surface: Option<(HWND, RECT)>) -> Self {
++        let desktop = surface.and_then(|(host, rect)| {
++            order
++                .iter()
++                .position(|&hwnd| hwnd == host)
++                .map(|i| (i, rect))
++        });
++        Self { order, desktop }
++    }
++
++    pub fn above(&self, screen: RECT) -> &[HWND] {
++        match self.desktop {
++            Some((index, rect)) if covers(rect, screen) => &self.order[..index],
++            _ => &self.order,
++        }
++    }
++
++    // The first app on this display decides. Transparent tools and shell
++    // flyouts are skipped, never allowing a scan through the desktop.
++    fn coverage_behind(
++        &self,
++        screen: RECT,
++        mut classify: impl FnMut(HWND) -> Option<bool>,
++    ) -> DisplayCoverage {
++        if self.above(screen).iter().copied().find_map(&mut classify) == Some(true) {
++            DisplayCoverage::Background
++        } else {
++            DisplayCoverage::Clear
++        }
+     }
+-    let mut all: Vec<HWND> = Vec::new();
+-    // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
+-    // top of the z-order down, and the Vec outlives the call.
++}
++
++/// None skips a tool or unrelated display. Some(false) is a visible
++/// non-fullscreen surface and stops the search for windows below it.
++fn app_layer(hwnd: HWND, screen: RECT, front: HWND) -> Option<bool> {
++    // SAFETY: Only read native window metadata. Handles can disappear.
+     unsafe {
+-        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+-        let own = GetCurrentProcessId();
+-        for hwnd in all {
+-            if !IsWindowVisible(hwnd).as_bool()
+-                || IsIconic(hwnd).as_bool()
+-                || is_cloaked(hwnd)
+-                || is_desktop(hwnd)
+-                || is_task_switcher(hwnd)
+-            {
+-                continue;
+-            }
+-            let mut rect = RECT::default();
+-            if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
+-                continue;
+-            }
+-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+-            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+-                continue;
+-            }
+-            let mut pid = 0u32;
+-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+-            if pid == own || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)) {
+-                continue;
+-            }
+-            // Picture-in-picture and other floating overlays stay above the
+-            // app the display shows; look past them.
+-            if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
+-                continue;
+-            }
+-            return Some(hwnd);
++        if !IsWindowVisible(hwnd).as_bool()
++            || IsIconic(hwnd).as_bool()
++            || is_cloaked(hwnd)
++            || is_desktop(hwnd)
++            || is_task_switcher(hwnd)
++        {
++            return None;
++        }
++        let mut rect = RECT::default();
++        if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
++            return None;
++        }
++        // The launcher is a tool window, but on its own display it
++        // replaces the visible application while it has focus.
++        if hwnd == front && is_launcher(hwnd) {
++            return Some(false);
+         }
++        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
++        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
++            return None;
++        }
++        let mut pid = 0u32;
++        GetWindowThreadProcessId(hwnd, Some(&mut pid));
++        if pid == GetCurrentProcessId()
++            || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image))
++        {
++            return None;
++        }
++        // Picture-in-picture and other floating overlays stay above the
++        // app the display shows; look past them.
++        if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
++            return None;
++        }
++        Some(fullscreen_owner_chain(hwnd, screen))
+     }
+-    None
+ }
+ 
+ pub(super) fn intersects(a: RECT, b: RECT) -> bool {
+@@ -171,6 +251,11 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
+     // SAFETY: Read-only queries; bound traversal even if a window changes owners.
+     unsafe {
+         for _ in 0..16 {
++            // A shell flyout may be owned by a screen-sized desktop window.
++            // The desktop itself is never a full-screen media owner.
++            if is_desktop(hwnd) || is_launcher(hwnd) {
++                return false;
++            }
+             if IsWindowVisible(hwnd).as_bool()
+                 && !IsIconic(hwnd).as_bool()
+                 && !is_cloaked(hwnd)
+@@ -228,3 +313,88 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
+             )
+     }
+ }
++
++#[cfg(test)]
++mod desktop_tests {
++    use super::*;
++    const MAIN: RECT = RECT {
++        left: 0,
++        top: 0,
++        right: 2560,
++        bottom: 1440,
++    };
++    const SIDE: RECT = RECT {
++        left: -1600,
++        top: 0,
++        right: 0,
++        bottom: 2560,
++    };
++    const BOTH: RECT = RECT {
++        left: -1600,
++        top: 0,
++        right: 2560,
++        bottom: 2560,
++    };
++    fn h(n: usize) -> HWND {
++        HWND(n as *mut _)
++    }
++
++    #[test]
++    fn tray_and_launcher_focus_never_expose_a_game_below_explorer() {
++        let (tray, launcher, desktop, game) = (h(1), h(2), h(3), h(4));
++        for popup in [tray, launcher] {
++            let stack = WindowStack::new(vec![popup, desktop, game], Some((desktop, BOTH)));
++            assert_eq!(stack.above(MAIN), [popup]);
++            let coverage = stack.coverage_behind(MAIN, |hwnd| {
++                assert_ne!(hwnd, game, "must not read a game hidden by the desktop");
++                None
++            });
++            assert_eq!(coverage, DisplayCoverage::Clear);
++        }
++    }
++
++    #[test]
++    fn a_game_above_explorer_counts_only_on_its_display() {
++        let (tray, desktop, game) = (h(1), h(2), h(3));
++        let stack = WindowStack::new(vec![tray, game, desktop], Some((desktop, BOTH)));
++        let on = |screen| {
++            stack.coverage_behind(screen, |hwnd| {
++                (hwnd == game && screen == MAIN).then_some(true)
++            })
++        };
++        assert_eq!(on(MAIN), DisplayCoverage::Background);
++        assert_eq!(on(SIDE), DisplayCoverage::Clear);
++        assert_eq!(
++            stack.coverage_behind(MAIN, |hwnd| Some(hwnd == game)),
++            DisplayCoverage::Clear
++        );
++    }
++
++    #[test]
++    fn only_a_present_desktop_covering_the_target_can_hide_a_game() {
++        let (desktop, game) = (h(1), h(2));
++        for surface in [None, Some((h(9), BOTH)), Some((desktop, SIDE))] {
++            let stack = WindowStack::new(vec![desktop, game], surface);
++            assert_eq!(
++                stack.coverage_behind(MAIN, |hwnd| (hwnd == game).then_some(true)),
++                DisplayCoverage::Background
++            );
++        }
++    }
++
++    #[test]
++    #[ignore = "read-only display and shell snapshot; does not open any window"]
++    fn native_desktop_stack() {
++        let monitor = crate::system::primary_monitor().expect("primary monitor");
++        let stack = WindowStack::read();
++        let (index, bounds) = stack.desktop.expect("visible Explorer desktop");
++        assert!(covers(bounds, monitor.screen));
++        assert_eq!(stack.above(monitor.screen).len(), index);
++        println!(
++            "display coverage {:?}, desktop at {} of {}",
++            display_coverage(monitor.screen),
++            index,
++            stack.order.len()
++        );
++    }
++}

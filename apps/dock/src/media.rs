@@ -420,6 +420,11 @@ struct Requests {
 
 impl Watch {
     #[cfg(test)]
+    pub(crate) fn take_timeline_event(&self) -> bool {
+        self.events.dirty.fetch_and(!TIMELINE, Ordering::AcqRel) & TIMELINE != 0
+    }
+
+    #[cfg(test)]
     pub fn test_snapshot(track: Track) -> Self {
         let (wake, _inbox) = mpsc::sync_channel(1);
         let (commands, _requests) = mpsc::sync_channel(4);

@@ -387,6 +387,58 @@ fn native_single_monitor_hiding_keeps_an_independent_reveal_observer() -> Result
 
 #[test]
 #[ignore = "Native hiding regression; only hidden test-owned windows, no user settings writes"]
+fn native_desktop_restores_externally_hidden_dock_without_activation() -> Result<()> {
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, SW_HIDE, ShowWindow},
+    };
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    quiet_dock(app);
+    app.config.auto_hide = false;
+    app.config.smart_hide = true;
+    app.config.show_start = true;
+    app.refresh()?;
+    let stage = app.stage.as_mut().expect("test dock");
+    let offscreen = RECT {
+        left: -30000,
+        top: -30000,
+        right: -29700,
+        bottom: -29900,
+    };
+    stage.window_zone = offscreen;
+    stage.hover_zone = offscreen;
+    stage.rest_zone = offscreen;
+    stage.edge_zone = offscreen;
+    app.desktop_corner = None;
+    let visible = |h| unsafe { IsWindowVisible(h).as_bool() };
+    // Keep both test windows offscreen and never activate them.
+    let front = unsafe { GetForegroundWindow() };
+    app.restore_desktop_dock()?;
+    assert!(!visible(app.input) && !visible(app.visual));
+    app.fullscreen = false;
+    app.slide = Spring::at(0.0, 24.0);
+    app.place_windows()?;
+    for h in [app.input, app.visual] {
+        assert!(visible(h));
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        assert!(!visible(h));
+    }
+    app.restore_desktop_dock()?;
+    assert!(visible(app.input) && visible(app.visual));
+    assert_eq!(app.slide.target, 0.0);
+    app.config.auto_hide = true;
+    app.restore_desktop_dock()?;
+    assert_eq!(app.slide.target, 1.0);
+    assert_eq!(unsafe { GetForegroundWindow() }, front);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Native hiding regression; only hidden test-owned windows, no user settings writes"]
 fn native_hiding_reconciles_all_modes_when_the_desktop_returns() -> Result<()> {
     let _queue = queue()?;
     let mut fixture = Fixture::new()?;

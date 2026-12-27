@@ -7,9 +7,9 @@ use windows::{
         System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
-            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_MAXIMIZE,
+            GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_MAXIMIZE,
         },
     },
     core::BOOL,
@@ -24,9 +24,13 @@ use super::{covers, is_cloaked, is_desktop, is_task_switcher, process_image};
 /// bits in full screen, so measure their content instead of those styles.
 #[must_use]
 pub fn foreground_is_fullscreen(screen: RECT) -> bool {
+    // SAFETY: Read-only foreground lookup.
+    foreground_covers(unsafe { GetForegroundWindow() }, screen)
+}
+
+fn foreground_covers(hwnd: HWND, screen: RECT) -> bool {
     // SAFETY: Read-only queries on the foreground window.
     unsafe {
-        let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() || is_desktop(hwnd) || is_task_switcher(hwnd) {
             return false;
         }
@@ -53,63 +57,139 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
     }
 }
 
-/// Whether `screen` shows an app full screen, even when the user works on
-/// another display. The window in front counts first; otherwise the top app
-/// window on `screen` decides. Without this, clicking on one display brought
-/// the menu bar back over a game or video still full screen on the other.
-#[must_use]
-pub fn display_is_fullscreen(screen: RECT) -> bool {
-    foreground_is_fullscreen(screen)
-        || top_window_on(screen).is_some_and(|hwnd| fullscreen_owner_chain(hwnd, screen))
+/// The Dock follows focus. The menu bar also respects a full-screen
+/// application visible on a display without focus. Compute both together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayCoverage {
+    Clear,
+    Foreground,
+    Background,
 }
 
-/// The highest window in z-order that shows on `screen` and could be an app
-/// the user looks at: not ours, not a shell overlay, and not a tool, click-
-/// through or always-on-top overlay window (unless that one fills the screen).
-fn top_window_on(screen: RECT) -> Option<HWND> {
-    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
-        // SAFETY: `list` points to the Vec below, alive for the whole
-        // synchronous enumeration.
-        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
-        true.into()
+#[must_use]
+pub fn display_coverage(screen: RECT) -> DisplayCoverage {
+    // SAFETY: Read-only snapshot of the foreground handle for this decision.
+    let front = unsafe { GetForegroundWindow() };
+    if foreground_covers(front, screen) {
+        return DisplayCoverage::Foreground;
     }
-    let mut all: Vec<HWND> = Vec::new();
-    // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
-    // top of the z-order down, and the Vec outlives the call.
-    unsafe {
-        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
-        let own = GetCurrentProcessId();
-        for hwnd in all {
-            if !IsWindowVisible(hwnd).as_bool()
-                || IsIconic(hwnd).as_bool()
-                || is_cloaked(hwnd)
-                || is_desktop(hwnd)
-                || is_task_switcher(hwnd)
-            {
-                continue;
-            }
+    let stack = WindowStack::read();
+    stack.coverage_behind(screen, |hwnd| app_layer(hwnd, screen, front))
+}
+
+#[must_use]
+pub fn display_is_fullscreen(screen: RECT) -> bool {
+    display_coverage(screen) != DisplayCoverage::Clear
+}
+
+/// Z-order is independent of input focus. Win+D may raise the desktop
+/// above a still-visible game; opening a flyout changes focus, not that order.
+pub struct WindowStack {
+    order: Vec<HWND>,
+    desktop: Option<(usize, RECT)>,
+}
+
+impl WindowStack {
+    pub fn read() -> Self {
+        unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+            // SAFETY: `list` points to the Vec below, alive for the whole
+            // synchronous enumeration.
+            unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+            true.into()
+        }
+        let mut all: Vec<HWND> = Vec::new();
+        // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
+        // top of the z-order down, and the Vec outlives the call.
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+            let desktop = crate::desktop_icons::desktop_view()
+                .map(|(host, _)| host)
+                .unwrap_or_else(|| GetShellWindow());
             let mut rect = RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
-                continue;
-            }
-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
-                continue;
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == own || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)) {
-                continue;
-            }
-            // Picture-in-picture and other floating overlays stay above the
-            // app the display shows; look past them.
-            if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
-                continue;
-            }
-            return Some(hwnd);
+            let surface = (!desktop.is_invalid()
+                && IsWindowVisible(desktop).as_bool()
+                && !IsIconic(desktop).as_bool()
+                && !is_cloaked(desktop)
+                && GetWindowRect(desktop, &mut rect).is_ok()
+                && rect.left < rect.right
+                && rect.top < rect.bottom)
+                .then_some((desktop, rect));
+            Self::new(all, surface)
         }
     }
-    None
+
+    fn new(order: Vec<HWND>, surface: Option<(HWND, RECT)>) -> Self {
+        let desktop = surface.and_then(|(host, rect)| {
+            order
+                .iter()
+                .position(|&hwnd| hwnd == host)
+                .map(|i| (i, rect))
+        });
+        Self { order, desktop }
+    }
+
+    pub fn above(&self, screen: RECT) -> &[HWND] {
+        match self.desktop {
+            Some((index, rect)) if covers(rect, screen) => &self.order[..index],
+            _ => &self.order,
+        }
+    }
+
+    // The first app on this display decides. Transparent tools and shell
+    // flyouts are skipped, never allowing a scan through the desktop.
+    fn coverage_behind(
+        &self,
+        screen: RECT,
+        mut classify: impl FnMut(HWND) -> Option<bool>,
+    ) -> DisplayCoverage {
+        if self.above(screen).iter().copied().find_map(&mut classify) == Some(true) {
+            DisplayCoverage::Background
+        } else {
+            DisplayCoverage::Clear
+        }
+    }
+}
+
+/// None skips a tool or unrelated display. Some(false) is a visible
+/// non-fullscreen surface and stops the search for windows below it.
+fn app_layer(hwnd: HWND, screen: RECT, front: HWND) -> Option<bool> {
+    // SAFETY: Only read native window metadata. Handles can disappear.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || is_cloaked(hwnd)
+            || is_desktop(hwnd)
+            || is_task_switcher(hwnd)
+        {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
+            return None;
+        }
+        // The launcher is a tool window, but on its own display it
+        // replaces the visible application while it has focus.
+        if hwnd == front && is_launcher(hwnd) {
+            return Some(false);
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == GetCurrentProcessId()
+            || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image))
+        {
+            return None;
+        }
+        // Picture-in-picture and other floating overlays stay above the
+        // app the display shows; look past them.
+        if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
+            return None;
+        }
+        Some(fullscreen_owner_chain(hwnd, screen))
+    }
 }
 
 pub(super) fn intersects(a: RECT, b: RECT) -> bool {
@@ -171,6 +251,11 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
     // SAFETY: Read-only queries; bound traversal even if a window changes owners.
     unsafe {
         for _ in 0..16 {
+            // A shell flyout may be owned by a screen-sized desktop window.
+            // The desktop itself is never a full-screen media owner.
+            if is_desktop(hwnd) || is_launcher(hwnd) {
+                return false;
+            }
             if IsWindowVisible(hwnd).as_bool()
                 && !IsIconic(hwnd).as_bool()
                 && !is_cloaked(hwnd)
@@ -226,5 +311,90 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
                 },
                 screen,
             )
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    const MAIN: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+    const SIDE: RECT = RECT {
+        left: -1600,
+        top: 0,
+        right: 0,
+        bottom: 2560,
+    };
+    const BOTH: RECT = RECT {
+        left: -1600,
+        top: 0,
+        right: 2560,
+        bottom: 2560,
+    };
+    fn h(n: usize) -> HWND {
+        HWND(n as *mut _)
+    }
+
+    #[test]
+    fn tray_and_launcher_focus_never_expose_a_game_below_explorer() {
+        let (tray, launcher, desktop, game) = (h(1), h(2), h(3), h(4));
+        for popup in [tray, launcher] {
+            let stack = WindowStack::new(vec![popup, desktop, game], Some((desktop, BOTH)));
+            assert_eq!(stack.above(MAIN), [popup]);
+            let coverage = stack.coverage_behind(MAIN, |hwnd| {
+                assert_ne!(hwnd, game, "must not read a game hidden by the desktop");
+                None
+            });
+            assert_eq!(coverage, DisplayCoverage::Clear);
+        }
+    }
+
+    #[test]
+    fn a_game_above_explorer_counts_only_on_its_display() {
+        let (tray, desktop, game) = (h(1), h(2), h(3));
+        let stack = WindowStack::new(vec![tray, game, desktop], Some((desktop, BOTH)));
+        let on = |screen| {
+            stack.coverage_behind(screen, |hwnd| {
+                (hwnd == game && screen == MAIN).then_some(true)
+            })
+        };
+        assert_eq!(on(MAIN), DisplayCoverage::Background);
+        assert_eq!(on(SIDE), DisplayCoverage::Clear);
+        assert_eq!(
+            stack.coverage_behind(MAIN, |hwnd| Some(hwnd == game)),
+            DisplayCoverage::Clear
+        );
+    }
+
+    #[test]
+    fn only_a_present_desktop_covering_the_target_can_hide_a_game() {
+        let (desktop, game) = (h(1), h(2));
+        for surface in [None, Some((h(9), BOTH)), Some((desktop, SIDE))] {
+            let stack = WindowStack::new(vec![desktop, game], surface);
+            assert_eq!(
+                stack.coverage_behind(MAIN, |hwnd| (hwnd == game).then_some(true)),
+                DisplayCoverage::Background
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "read-only display and shell snapshot; does not open any window"]
+    fn native_desktop_stack() {
+        let monitor = crate::system::primary_monitor().expect("primary monitor");
+        let stack = WindowStack::read();
+        let (index, bounds) = stack.desktop.expect("visible Explorer desktop");
+        assert!(covers(bounds, monitor.screen));
+        assert_eq!(stack.above(monitor.screen).len(), index);
+        println!(
+            "display coverage {:?}, desktop at {} of {}",
+            display_coverage(monitor.screen),
+            index,
+            stack.order.len()
+        );
     }
 }

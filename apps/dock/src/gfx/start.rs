@@ -1,5 +1,4 @@
-//! The Start button's two pictures on the Dock (`StartIcon`): the white
-//! Windows logo on a blue tile, or the logo alone in light greys.
+//! The Dock's Launchpad tile and the two native Start button variants.
 
 use super::*;
 use windows::Win32::Graphics::Direct2D::D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES;
@@ -15,6 +14,87 @@ const fn hex(value: u32) -> D2D1_COLOR_F {
 }
 
 impl Gfx {
+    /// Draw the grid once at the magnified icon size, using the Dock tile inset.
+    pub fn launchpad_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
+        let size = side as f32;
+        let inset = size * margin;
+        let span = size - 2.0 * inset;
+        self.draw(side, side, |dc| {
+            // SAFETY: Each brush and its geometry live through the fill call.
+            let square =
+                |x: f32, y: f32, width: f32, radius: f32, start: u32, end: u32| -> Result<()> {
+                    let stops = [
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: hex(start),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: hex(end),
+                        },
+                    ];
+                    unsafe {
+                        let collection = dc.CreateGradientStopCollection(
+                            &stops,
+                            D2D1_COLOR_SPACE_SRGB,
+                            D2D1_COLOR_SPACE_SRGB,
+                            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                            D2D1_EXTEND_MODE_CLAMP,
+                            D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                        )?;
+                        let gradient = dc.CreateLinearGradientBrush(
+                            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                startPoint: Vector2 { X: x, Y: y },
+                                endPoint: Vector2 { X: x, Y: y + width },
+                            },
+                            None,
+                            &collection,
+                        )?;
+                        dc.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: x,
+                                    top: y,
+                                    right: x + width,
+                                    bottom: y + width,
+                                },
+                                radiusX: radius,
+                                radiusY: radius,
+                            },
+                            &gradient,
+                        );
+                    }
+                    Ok(())
+                };
+            square(inset, inset, span, span * 0.225, 0xffffff, 0xdce4f0)?;
+            let colors = [
+                (0xff8173, 0xf53652),
+                (0xffc65a, 0xff8516),
+                (0xffe56b, 0xffb706),
+                (0x70e887, 0x19b961),
+                (0x54dfef, 0x00a5d9),
+                (0x58afff, 0x1864ef),
+                (0x9992ff, 0x5545d7),
+                (0xd88bff, 0x993bdf),
+                (0xff82b5, 0xf02b7b),
+            ];
+            let block = span * 0.203;
+            let step = span * 0.263;
+            let origin = (size - block) / 2.0 - step;
+            for (i, (start, end)) in colors.into_iter().enumerate() {
+                square(
+                    origin + (i % 3) as f32 * step,
+                    origin + (i / 3) as f32 * step,
+                    block,
+                    block * 0.28,
+                    start,
+                    end,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// `margin`: the tile's inset as a fraction of `side`, matching the other
     /// tiles while every icon is on one (`tiles::inset_for`).
     /// `logo_fraction`: the Windows logo's side as a fraction of `side`.

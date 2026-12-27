@@ -229,6 +229,15 @@ fn match_score(q: &PreparedQuery<'_>, entry: &Entry) -> Option<i32> {
     if q.tokens.len() >= 2 && q.tokens.iter().all(|t| name.contains(t)) {
         return Some(500);
     }
+    // Short Latin queries should not match arbitrary letters inside a word
+    // ("we" in "PowerPoint"). Preserve initials above and mixed-script titles.
+    if entry.kind == Kind::App && query.len() <= 2 && query.bytes().all(|c| c.is_ascii_alphabetic())
+    {
+        return name
+            .match_indices(query)
+            .any(|(pos, _)| pos == 0 || !name.as_bytes()[pos - 1].is_ascii_alphabetic())
+            .then_some(400);
+    }
     if name.contains(query) {
         return Some(400);
     }
@@ -1111,6 +1120,38 @@ mod tests {
         let rows = with_extras("in:tax", &none, &history, &settings(), None, &found);
         assert_eq!(rows.len(), ROWS);
         assert!(rows.iter().all(|r| r.entry.kind == Kind::File));
+    }
+
+    #[test]
+    fn short_app_queries_respect_words_initials_and_mixed_scripts() {
+        let apps = [
+            "WeGame",
+            "WeGame卸载",
+            "PowerPoint",
+            "mitmweb",
+            "Power Automate",
+            "Windows PowerShell (x86)",
+            "Anaconda PowerShell Prompt",
+            "英雄联盟WeGame版",
+            "Wallpaper Engine：壁纸引擎",
+        ];
+        let visible: Vec<_> = apps
+            .into_iter()
+            .filter_map(|name| crate::index::app_entry(name.into(), name))
+            .collect();
+        let grid = crate::launchpad::all_apps(&visible);
+        let history = History::default();
+        let rows = app_results("we", &grid, &history, 10, "Apps");
+        assert_eq!(
+            rows.iter()
+                .map(|r| r.entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["WeGame", "Wallpaper Engine：壁纸引擎", "英雄联盟WeGame版"]
+        );
+        let hits = search("we", &visible, &history, &settings());
+        assert_eq!(hits.iter().filter(|r| r.entry.kind == Kind::App).count(), 3);
+        assert_eq!(top("po", &visible), "PowerPoint");
+        assert_eq!(top("联盟", &visible), "英雄联盟WeGame版");
     }
 
     #[test]

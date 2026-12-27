@@ -1,5 +1,7 @@
 //! Builds the searchable list of apps, settings pages, folders and files.
 
+mod app_filter;
+
 use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -35,7 +37,7 @@ pub fn settings(strings: &Strings) -> Vec<Entry> {
         .collect()
 }
 
-/// Everything in the Start menu's "All apps" list, including Store apps.
+/// The shared app list for search and the launcher, including Store apps.
 /// The calling thread must have initialised COM.
 pub fn apps() -> windows::core::Result<Vec<Entry>> {
     let mut entries = Vec::new();
@@ -56,18 +58,18 @@ pub fn apps() -> windows::core::Result<Vec<Entry>> {
                 .GetDisplayName(SIGDN_PARENTRELATIVEPARSING)
                 .map(|p| shell::take_string(p));
             if let (Ok(name), Ok(id)) = (name, id)
-                && is_application(&id)
-                && !name.is_empty()
+                && let Some(entry) = app_entry(name, &id)
             {
-                entries.push(Entry::new(
-                    Kind::App,
-                    name,
-                    format!("shell:AppsFolder\\{id}"),
-                ));
+                entries.push(entry);
             }
         }
     }
     Ok(entries)
+}
+
+pub(crate) fn app_entry(name: String, id: &str) -> Option<Entry> {
+    (is_application(id) && app_filter::everyday_app(&name, id))
+        .then(|| Entry::new(Kind::App, name, format!("shell:AppsFolder\\{id}")))
 }
 
 /// The Start menu also lists web links and manuals, which are not apps.

@@ -592,11 +592,11 @@ impl Popup {
     }
 }
 
-/// Every app, by name, without the uninstallers that clutter the list.
+/// Sort the filtered app index by name and collapse aliases.
 pub fn all_apps<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<Entry> {
     let mut apps: Vec<Entry> = entries
         .into_iter()
-        .filter(|e| e.kind == Kind::App && !e.name.to_lowercase().contains("uninstall"))
+        .filter(|e| e.kind == Kind::App)
         .cloned()
         .collect();
     apps.sort_by_key(|e| e.name.to_lowercase());

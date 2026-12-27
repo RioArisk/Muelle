@@ -31,62 +31,84 @@ Windows 显示桌面时，游戏窗口可能仍有“可见”标记，只是排
 
 ## 编译运行
 
-准备 Windows 10 1903 或更新版本、Windows 11、Git、PowerShell 7.2+、Rust stable（MSVC）、Visual Studio C++ Build Tools、Windows SDK、Node.js 24 和 pnpm 11。运行设置界面需要 WebView2。
+准备 Windows 10 1903 或更新版本（含 Windows 11）、Git、Rust stable（MSVC）、Visual Studio C++ Build Tools、Windows SDK、Node.js 24 和 pnpm 11。运行设置界面需要 WebView2。
 
-```powershell
+首次克隆时添加官方仓库作为 `upstream`。
+
+```sh
 git clone https://github.com/RioArisk/Muelle.git
 cd Muelle
-pwsh -NoProfile -File .\scripts\Sync-Upstream.ps1 -BuildOnly
+git remote add upstream https://github.com/crafter-station/Muelle.git
 ```
 
-脚本安装锁定的前端依赖，测试并构建设置界面，编译 Rust 正式版，最后检查三组增强功能的回归用例。默认输出在 `target\release`，包括 `muelle.exe`、`muelle_hook.dll` 和 `muelle-settings.exe`。如果设置了 `CARGO_TARGET_DIR`，请到对应目录的 `release` 子目录查找。
+在仓库根目录编译。
 
-运行前先退出旧版 Muelle，三个文件应放在同一目录。启动 `muelle.exe` 后，Muelle 会隐藏 Windows 任务栏。退出时运行 `.\muelle.exe --quit`，如任务栏未恢复，可运行 `.\muelle.exe --restore`。
+```sh
+pnpm --dir apps/settings install --frozen-lockfile --ignore-scripts
+pnpm --dir apps/settings test
+pnpm --dir apps/settings build
+cargo build --release --locked -p muelle -p muelle-hook -p muelle-settings
+```
+
+默认输出在 `target/release`，包括 `muelle.exe`、`muelle_hook.dll` 和 `muelle-settings.exe`。如果设置了 `CARGO_TARGET_DIR`，请到对应目录的 `release` 子目录查找。
+
+运行前先退出旧版 Muelle，三个文件应放在同一目录。启动 `muelle.exe` 后，Muelle 会隐藏 Windows 任务栏。退出时运行 `./muelle.exe --quit`，如任务栏未恢复，可运行 `./muelle.exe --restore`。
 
 ## 跟随官方更新
 
-[同步脚本](scripts/Sync-Upstream.ps1) 跟踪官方 `main`，可能早于正式发行版。脚本按需运行，不注册定时任务，也不替换正在使用的程序。首次提交前请配置好 Git 用户名和提交邮箱。
+`origin` 指向本 Fork，`upstream` 指向官方仓库。官方 `main` 可能早于正式发行版。先确认工作区干净，再查看并合并官方提交。
 
-| PowerShell 命令 | 行为 |
-| --- | --- |
-| `./scripts/Sync-Upstream.ps1 -CheckOnly` | 获取两边的远程分支，列出尚未合并的官方提交，不修改工作区 |
-| `./scripts/Sync-Upstream.ps1` | 先快进到 Fork 的最新版本，有上游变更时合并、刷新源码补丁、编译和测试，成功后在本地提交 |
-| `./scripts/Sync-Upstream.ps1 -Publish` | 完成同步和构建检查后，将本地 `main` 推送到 `RioArisk/Muelle`，需要仓库写权限 |
-| `./scripts/Sync-Upstream.ps1 -BuildOnly` | 仅编译和验证当前源码，不合并、不推送 |
-
-同步前请提交或暂存到 Git stash。若首页冲突，脚本保留本分支的中文 README。其他冲突将停止同步。可以用 `git merge --abort` 取消，或解决冲突并执行 `git add` 后，运行以下命令。请逐步检查每条命令的结果。
-
-```powershell
-./scripts/Sync-Upstream.ps1 -RefreshPatch MERGE_HEAD
-./scripts/Sync-Upstream.ps1 -BuildOnly
-git diff --cached --stat
-git commit
+```sh
+git switch main
+git pull --ff-only origin main
+git fetch upstream
+git log --oneline HEAD..upstream/main
+git merge upstream/main
 ```
 
-**保留自编译版**时，建议在设置中关闭自动安装更新。应用内更新沿用上游发行渠道，安装官方包会替换本地增强版。需要更新时请重新构建本分支。
+有冲突时，解决冲突后用 `git add` 暂存相关文件，再执行 `git merge --continue`。要取消本次合并，可执行 `git merge --abort`。
+
+合并完成后，在仓库根目录根据已提交的源码重新生成补丁，并记录对应的上游提交。
+
+```sh
+git diff --binary --full-index --output=patches/Muelle-windows.patch upstream/main HEAD -- apps/dock crates/muelle-shell crates/muelle-search
+git log -1 --format=%H --output=patches/UPSTREAM upstream/main
+git add patches/Muelle-windows.patch patches/UPSTREAM
+git diff --cached --stat
+```
+
+按上文重新编译并[验证改动](#验证改动)。补丁有变化时提交，再推送到自己的 Fork。
+
+```sh
+git commit -m "更新合并补丁和上游基线"
+git push origin main
+```
+
+Git 同步不会替换正在运行的程序。要保留自编译版，建议关闭应用内的自动安装更新，避免官方包覆盖本地增强版。
 
 ## 使用单一源码补丁
 
-如果只需要移植这三组改动，可在本分支的仓库根目录执行以下命令。它们会新建一个干净的工作树，基于补丁指定的上游提交检验并应用改动。默认分支本身已经包含增强功能，无需重复应用。
+默认分支已包含三组改动，无需重复应用。只想移植补丁时，可在本仓库根目录用 Git Bash 创建独立工作树并检查补丁。
 
-```powershell
-$base = (Get-Content .\patches\UPSTREAM -Raw).Trim()
-$patch = (Resolve-Path .\patches\Muelle-windows.patch).Path
-git worktree add --detach ..\Muelle-base $base
-if ($LASTEXITCODE) { throw '无法创建工作树' }
-git -C ..\Muelle-base apply --check $patch
-if ($LASTEXITCODE) { throw '请检查上游版本和补丁是否匹配' }
-git -C ..\Muelle-base apply $patch
-git -C ..\Muelle-base diff --stat
+```sh
+git worktree add --detach ../Muelle-base "$(cat patches/UPSTREAM)"
+git -C ../Muelle-base apply --check "$PWD/patches/Muelle-windows.patch"
 ```
 
-补丁包含 Dock、搜索和 Windows 窗口管理的 Rust 代码及回归测试。撤销前请先检查 `git -C ..\Muelle-base apply --reverse --check $patch`，通过后移除 `--check` 再运行。
+检查通过后再应用。
+
+```sh
+git -C ../Muelle-base apply "$PWD/patches/Muelle-windows.patch"
+git -C ../Muelle-base diff --stat
+```
+
+撤销时先用 `git -C ../Muelle-base apply --reverse --check "$PWD/patches/Muelle-windows.patch"` 检查，通过后移除 `--check` 再运行。
 
 ## 验证改动
 
 以下命令分别检查多屏播放进度、启动台排列与搜索、桌面前后的窗口顺序。请在仓库根目录运行。
 
-```powershell
+```sh
 cargo test --release --locked -p muelle mirror_only_progress
 cargo test --release --locked -p muelle-search grid_
 cargo test --release --locked -p muelle-shell desktop_tests

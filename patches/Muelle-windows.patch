@@ -1019,6 +1019,18 @@ index 29a2525b4a9c0de017dee8aedda5704eaa649991..b8a069d5eb7da2c7de9e7e8bf6305a3b
      /// Positions the window and reserves (or frees) its strip of the screen.
      pub(super) fn place(&mut self) -> Result<()> {
          self.sync_progress_watch();
+diff --git a/crates/muelle-search/Cargo.toml b/crates/muelle-search/Cargo.toml
+index 36b12eb1e405fccd1a01e75112e6774c875e6f00..1958a9b69d8def0e1b7456eba43a2986464a4706 100644
+--- a/crates/muelle-search/Cargo.toml
++++ b/crates/muelle-search/Cargo.toml
+@@ -36,6 +36,7 @@ windows = { workspace = true, features = [
+     "Win32_Security",
+     "Win32_Storage_Compression",
+     "Win32_Storage_EnhancedStorage",
++    "Win32_Storage_FileSystem",
+     "Win32_Security_Authentication_Identity",
+     "Win32_System_Com",
+     "Win32_System_DataExchange",
 diff --git a/crates/muelle-search/src/app.rs b/crates/muelle-search/src/app.rs
 index e7537d9de38a4428cd338659599d1086013158dc..add6623d012a4f5d7444f30a807015e4cf9e8c5c 100644
 --- a/crates/muelle-search/src/app.rs
@@ -1202,8 +1214,239 @@ index 1849e41dc222531a8afbe12371cbbf8d54050f07..0eff4893991c12b7473b433d28fabf9c
                      launch.selected = None;
                      launch.hold = None;
                  }
+diff --git a/crates/muelle-search/src/icons.rs b/crates/muelle-search/src/icons.rs
+index 93ec987a4c9af3a584b7883a98ac5aab37893538..77e32148a516485aef01a9b666d1bb5a8968407c 100644
+--- a/crates/muelle-search/src/icons.rs
++++ b/crates/muelle-search/src/icons.rs
+@@ -1,5 +1,7 @@
+ //! Loads icons on a background thread, as the dock loads its own.
+ 
++mod fallback;
++
+ use std::sync::mpsc::{Receiver, Sender, channel};
+ 
+ use muelle_shell::icons::load_icon;
+@@ -86,10 +88,14 @@ fn load(key: &str) -> Option<Icon> {
+         Some(target) => (target, 2 * ICON_PIXELS),
+         None => (key, ICON_PIXELS),
+     };
+-    let mut image = load_icon(target, pixels).ok()?;
+-    if framed(image.width, image.height, &image.bgra) {
+-        image = load_icon(target, SMALL_PIXELS).ok()?;
++    let mut image = load_icon(target, pixels).ok();
++    if image
++        .as_ref()
++        .is_some_and(|i| framed(i.width, i.height, &i.bgra))
++    {
++        image = load_icon(target, SMALL_PIXELS).ok().or(image);
+     }
++    let image = fallback::resolve(target, pixels, image)?;
+     Some(Icon {
+         width: image.width,
+         height: image.height,
+diff --git a/crates/muelle-search/src/icons/fallback.rs b/crates/muelle-search/src/icons/fallback.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a468a1b9b1ddad56f46989448c6f3159f2cc9daa
+--- /dev/null
++++ b/crates/muelle-search/src/icons/fallback.rs
+@@ -0,0 +1,195 @@
++//! Fallbacks for AppsFolder items whose Shell icon is the default blank file.
++//! All disk and registry reads run on the icon worker. Never launch a target.
++
++use std::path::Path;
++use std::sync::OnceLock;
++
++use muelle_shell::icons::{IconImage, load_icon_at};
++use muelle_shell::{pins, tracker};
++use windows::Win32::UI::Shell::{
++    SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_DOCNOASSOC,
++};
++
++fn document_icon(size: u32) -> Option<IconImage> {
++    let mut stock = SHSTOCKICONINFO {
++        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
++        ..Default::default()
++    };
++    // SAFETY: Valid sized output; only the resource location is requested.
++    unsafe { SHGetStockIconInfo(SIID_DOCNOASSOC, SHGSI_ICONLOCATION, &mut stock) }.ok()?;
++    let end = stock.szPath.iter().position(|&c| c == 0)?;
++    load_icon_at(
++        &String::from_utf16_lossy(&stock.szPath[..end]),
++        stock.iIcon,
++        size,
++    )
++    .ok()
++}
++
++fn same_document(image: &IconImage, stock: &IconImage) -> bool {
++    if image.width != stock.width
++        || image.height != stock.height
++        || image.bgra.len() != stock.bgra.len()
++        || image.bgra.is_empty()
++    {
++        return false;
++    }
++    // Shell resamples the 64 px page differently from direct extraction.
++    // Reject coloured logos and compare the entire premultiplied image,
++    // including transparency. Do not classify by lack of colour alone.
++    let mut remaining = image.bgra.len() * 18;
++    for (pixel, expected) in image.bgra.chunks_exact(4).zip(stock.bgra.chunks_exact(4)) {
++        if pixel[0].abs_diff(pixel[1]) > 12 || pixel[1].abs_diff(pixel[2]) > 12 {
++            return false;
++        }
++        for (left, right) in pixel.iter().zip(expected) {
++            let Some(next) = remaining.checked_sub(left.abs_diff(*right) as usize) else {
++                return false;
++            };
++            remaining = next;
++        }
++    }
++    true
++}
++
++fn placeholder(image: &IconImage) -> bool {
++    static SMALL: OnceLock<Option<IconImage>> = OnceLock::new();
++    static NORMAL: OnceLock<Option<IconImage>> = OnceLock::new();
++    static LARGE: OnceLock<Option<IconImage>> = OnceLock::new();
++    let cache = match image.width {
++        48 => &SMALL,
++        64 => &NORMAL,
++        128 => &LARGE,
++        _ => return false,
++    };
++    cache
++        .get_or_init(|| document_icon(image.width))
++        .as_ref()
++        .is_some_and(|stock| same_document(image, stock))
++}
++
++fn steam_id(id: &str) -> Option<u32> {
++    let digits = id
++        .strip_prefix("steam://rungameid/")
++        .or_else(|| id.strip_prefix("steam://run/"))?;
++    if !digits.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    digits.parse().ok().filter(|n| *n != 0)
++}
++
++fn resource(path: &str, index: i32, size: u32) -> Option<IconImage> {
++    if !crate::index::fixed_path(path) {
++        return None;
++    }
++    load_icon_at(path, index, size)
++        .ok()
++        .filter(|icon| !placeholder(icon))
++}
++
++// Prefer a matching program name or the game's own launcher. Otherwise accept
++// only one plausible executable in the install root. Never recurse or run it.
++fn steam_exe(folder: &Path, size: u32) -> Option<IconImage> {
++    let stem = folder.file_name()?.to_str()?;
++    for name in [format!("{stem}.exe"), "launcher.exe".into()] {
++        let path = folder.join(name);
++        if path.is_file()
++            && let Some(icon) = resource(path.to_str()?, 0, size)
++        {
++            return Some(icon);
++        }
++    }
++    let mut files = std::fs::read_dir(folder).ok()?.flatten().filter(|entry| {
++        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
++        tracker::is_program(&name)
++            && ![
++                "setup", "install", "unins", "crash", "redist", "update", "helper",
++            ]
++            .iter()
++            .any(|s| name.starts_with(s))
++            && entry.file_type().is_ok_and(|t| t.is_file())
++    });
++    let only = files.next()?.path();
++    if files.next().is_some() {
++        return None;
++    }
++    resource(only.to_str()?, 0, size)
++}
++
++fn steam_icon(app: u32, size: u32) -> Option<IconImage> {
++    let (icon, folder) = crate::uninstall::steam_assets(app)?;
++    if let Some(icon) = icon {
++        let (path, index) = icon
++            .rsplit_once(',')
++            .and_then(|(p, i)| i.trim().parse().ok().map(|i| (p, i)))
++            .unwrap_or((&icon, 0));
++        if let Some(image) = resource(path.trim().trim_matches('"'), index, size) {
++            return Some(image);
++        }
++    }
++    let folder = folder.as_deref()?.trim_matches('"');
++    if !crate::index::fixed_path(folder) {
++        return None;
++    }
++    steam_exe(Path::new(folder), size)
++}
++
++pub(super) fn resolve(target: &str, size: u32, shell: Option<IconImage>) -> Option<IconImage> {
++    let Some(id) = target.strip_prefix("shell:AppsFolder\\") else {
++        return shell;
++    };
++    let game = steam_id(id);
++    if game.is_none() && !tracker::is_program(id) {
++        return shell;
++    }
++    if shell.as_ref().is_some_and(|image| !placeholder(image)) {
++        return shell;
++    }
++    if let Some(app) = game {
++        return steam_icon(app, size).or(shell);
++    }
++    if !crate::index::fixed_path(id) {
++        return shell;
++    }
++    pins::program_custom_icon(id)
++        .and_then(|(path, index)| resource(&path, index, size))
++        .or_else(|| resource(id, 0, size))
++        .or(shell)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_only_direct_steam_app_ids() {
++        assert_eq!(steam_id("steam://rungameid/431960"), Some(431960));
++        assert_eq!(steam_id("steam://run/123"), Some(123));
++        for bad in [
++            "steam://run/0",
++            "steam://run/1/extra",
++            "steam://run/../a",
++            "steam://run/+9",
++            "https://example.com/",
++        ] {
++            assert_eq!(steam_id(bad), None);
++        }
++    }
++
++    #[test]
++    fn preserves_monochrome_apps_and_coloured_logos() {
++        let image = |bgra: [u8; 4]| IconImage {
++            width: 1,
++            height: 1,
++            bgra: bgra.to_vec(),
++        };
++        let page = image([255; 4]);
++        assert!(same_document(&image([251, 251, 251, 255]), &page));
++        assert!(!same_document(&image([55, 55, 55, 255]), &page));
++        assert!(!same_document(&image([210, 255, 255, 255]), &page));
++        assert_eq!(
++            resolve("shell:AppsFolder\\Package!App", 64, Some(page.clone())),
++            Some(page)
++        );
++    }
++}
 diff --git a/crates/muelle-search/src/index.rs b/crates/muelle-search/src/index.rs
-index 384bd56bd557160ea980221e9b9c451c834727df..fa9ea4031d12a4c9b081356646ee0dce13016a7d 100644
+index 384bd56bd557160ea980221e9b9c451c834727df..88b8010fc1dcfe501216a635b5936ed7c12d4263 100644
 --- a/crates/muelle-search/src/index.rs
 +++ b/crates/muelle-search/src/index.rs
 @@ -1,5 +1,7 @@
@@ -1223,7 +1466,7 @@ index 384bd56bd557160ea980221e9b9c451c834727df..fa9ea4031d12a4c9b081356646ee0dce
  /// The calling thread must have initialised COM.
  pub fn apps() -> windows::core::Result<Vec<Entry>> {
      let mut entries = Vec::new();
-@@ -56,20 +58,20 @@ pub fn apps() -> windows::core::Result<Vec<Entry>> {
+@@ -56,20 +58,46 @@ pub fn apps() -> windows::core::Result<Vec<Entry>> {
                  .GetDisplayName(SIGDN_PARENTRELATIVEPARSING)
                  .map(|p| shell::take_string(p));
              if let (Ok(name), Ok(id)) = (name, id)
@@ -1243,7 +1486,33 @@ index 384bd56bd557160ea980221e9b9c451c834727df..fa9ea4031d12a4c9b081356646ee0dce
      Ok(entries)
  }
  
++/// Only ordinary absolute paths on local fixed drives. Do not probe shares,
++/// disconnected volumes, device paths, URLs or package IDs.
++pub(crate) fn fixed_path(path: &str) -> bool {
++    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
++    use windows::core::HSTRING;
++    let Some(root) = path.get(..3) else {
++        return false;
++    };
++    if !root.as_bytes()[0].is_ascii_alphabetic()
++        || !root.ends_with(":\\")
++        || path[3..].contains(':')
++        || path.contains('\0')
++    {
++        return false;
++    }
++    const DRIVE_FIXED: u32 = 3;
++    // SAFETY: The drive root remains valid for this read-only call.
++    unsafe { GetDriveTypeW(&HSTRING::from(root)) == DRIVE_FIXED }
++}
++
 +pub(crate) fn app_entry(name: String, id: &str) -> Option<Entry> {
++    if muelle_shell::tracker::is_program(id)
++        && fixed_path(id)
++        && matches!(Path::new(id).try_exists(), Ok(false))
++    {
++        return None;
++    }
 +    (is_application(id) && app_filter::everyday_app(&name, id))
 +        .then(|| Entry::new(Kind::App, name, format!("shell:AppsFolder\\{id}")))
 +}
@@ -1251,6 +1520,33 @@ index 384bd56bd557160ea980221e9b9c451c834727df..fa9ea4031d12a4c9b081356646ee0dce
  /// The Start menu also lists web links and manuals, which are not apps.
  fn is_application(id: &str) -> bool {
      let id = id.to_ascii_lowercase();
+@@ -310,6 +338,26 @@ mod tests {
+         std::fs::remove_dir_all(&root).unwrap();
+     }
+ 
++    #[test]
++    fn filters_only_missing_local_programs() {
++        for id in [
++            r"\\server\apps\sample.exe",
++            "steam://rungameid/123",
++            "Package!App",
++            "sample.exe",
++        ] {
++            assert!(!fixed_path(id));
++            assert!(app_entry("Example".into(), id).is_some());
++        }
++        let exe = std::env::current_exe().unwrap();
++        let path = exe.to_str().unwrap();
++        assert!(app_entry("Example".into(), path).is_some());
++        if fixed_path(path) {
++            let missing = exe.with_extension("missing-for-test.exe");
++            assert!(app_entry("Example".into(), missing.to_str().unwrap()).is_none());
++        }
++    }
++
+     #[test]
+     fn filters_start_menu_documents() {
+         assert!(is_application(
 diff --git a/crates/muelle-search/src/index/app_filter.rs b/crates/muelle-search/src/index/app_filter.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..f25fbdeb09a25ba12ffabb0918a02b7347c6777c
@@ -1783,6 +2079,34 @@ index f54e457819034ab522ee44a011bacf024b9dbfca..2b8f3240ce987e4afe7921fecef24694
          if let Some(apps) = self.inside() {
              let apps = Apps::List(apps.len());
              let mut screen = launchpad::screen(width, height, 0, 0, apps, self.page);
+diff --git a/crates/muelle-search/src/uninstall.rs b/crates/muelle-search/src/uninstall.rs
+index f55cf9873c6a948e65907ea93788d7d48f6ad95e..12d27a5433a0de889ecceb890d081211d2c8f873 100644
+--- a/crates/muelle-search/src/uninstall.rs
++++ b/crates/muelle-search/src/uninstall.rs
+@@ -145,6 +145,23 @@ fn matching<'a>(list: &'a [Installed], name: &str, path: Option<&str>) -> Option
+ const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+ const UNINSTALL_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+ 
++/// Only the matching Steam app's icon and install folder, never a command.
++pub(crate) fn steam_assets(app: u32) -> Option<(Option<String>, Option<String>)> {
++    for (root, base) in [
++        (HKEY_LOCAL_MACHINE, UNINSTALL),
++        (HKEY_LOCAL_MACHINE, UNINSTALL_32),
++        (HKEY_CURRENT_USER, UNINSTALL),
++    ] {
++        let entry = format!(r"{base}\Steam App {app}");
++        let icon = text(root, &entry, "DisplayIcon");
++        let folder = text(root, &entry, "InstallLocation");
++        if icon.is_some() || folder.is_some() {
++            return Some((icon, folder));
++        }
++    }
++    None
++}
++
+ fn installed() -> Vec<Installed> {
+     let mut list = Vec::new();
+     for (root, path) in [
 diff --git a/crates/muelle-shell/src/desktop_icons.rs b/crates/muelle-shell/src/desktop_icons.rs
 index fa98002b50943a347362db078c035bb845e5c09e..ccc5ff5c1e58505ed1dc5aae82995da84d7d0f7f 100644
 --- a/crates/muelle-shell/src/desktop_icons.rs

@@ -1,5 +1,7 @@
 //! Loads icons on a background thread, as the dock loads its own.
 
+mod fallback;
+
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use muelle_shell::icons::load_icon;
@@ -86,10 +88,14 @@ fn load(key: &str) -> Option<Icon> {
         Some(target) => (target, 2 * ICON_PIXELS),
         None => (key, ICON_PIXELS),
     };
-    let mut image = load_icon(target, pixels).ok()?;
-    if framed(image.width, image.height, &image.bgra) {
-        image = load_icon(target, SMALL_PIXELS).ok()?;
+    let mut image = load_icon(target, pixels).ok();
+    if image
+        .as_ref()
+        .is_some_and(|i| framed(i.width, i.height, &i.bgra))
+    {
+        image = load_icon(target, SMALL_PIXELS).ok().or(image);
     }
+    let image = fallback::resolve(target, pixels, image)?;
     Some(Icon {
         width: image.width,
         height: image.height,

@@ -145,6 +145,23 @@ fn matching<'a>(list: &'a [Installed], name: &str, path: Option<&str>) -> Option
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const UNINSTALL_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 
+/// Only the matching Steam app's icon and install folder, never a command.
+pub(crate) fn steam_assets(app: u32) -> Option<(Option<String>, Option<String>)> {
+    for (root, base) in [
+        (HKEY_LOCAL_MACHINE, UNINSTALL),
+        (HKEY_LOCAL_MACHINE, UNINSTALL_32),
+        (HKEY_CURRENT_USER, UNINSTALL),
+    ] {
+        let entry = format!(r"{base}\Steam App {app}");
+        let icon = text(root, &entry, "DisplayIcon");
+        let folder = text(root, &entry, "InstallLocation");
+        if icon.is_some() || folder.is_some() {
+            return Some((icon, folder));
+        }
+    }
+    None
+}
+
 fn installed() -> Vec<Installed> {
     let mut list = Vec::new();
     for (root, path) in [

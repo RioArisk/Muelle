@@ -67,7 +67,33 @@ pub fn apps() -> windows::core::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Only ordinary absolute paths on local fixed drives. Do not probe shares,
+/// disconnected volumes, device paths, URLs or package IDs.
+pub(crate) fn fixed_path(path: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::core::HSTRING;
+    let Some(root) = path.get(..3) else {
+        return false;
+    };
+    if !root.as_bytes()[0].is_ascii_alphabetic()
+        || !root.ends_with(":\\")
+        || path[3..].contains(':')
+        || path.contains('\0')
+    {
+        return false;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: The drive root remains valid for this read-only call.
+    unsafe { GetDriveTypeW(&HSTRING::from(root)) == DRIVE_FIXED }
+}
+
 pub(crate) fn app_entry(name: String, id: &str) -> Option<Entry> {
+    if muelle_shell::tracker::is_program(id)
+        && fixed_path(id)
+        && matches!(Path::new(id).try_exists(), Ok(false))
+    {
+        return None;
+    }
     (is_application(id) && app_filter::everyday_app(&name, id))
         .then(|| Entry::new(Kind::App, name, format!("shell:AppsFolder\\{id}")))
 }
@@ -310,6 +336,26 @@ mod tests {
         assert!(options.excludes(&excluded[0].join("x\\y").to_string_lossy()));
         assert!(!options.excludes(&root.join("project").to_string_lossy()));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn filters_only_missing_local_programs() {
+        for id in [
+            r"\\server\apps\sample.exe",
+            "steam://rungameid/123",
+            "Package!App",
+            "sample.exe",
+        ] {
+            assert!(!fixed_path(id));
+            assert!(app_entry("Example".into(), id).is_some());
+        }
+        let exe = std::env::current_exe().unwrap();
+        let path = exe.to_str().unwrap();
+        assert!(app_entry("Example".into(), path).is_some());
+        if fixed_path(path) {
+            let missing = exe.with_extension("missing-for-test.exe");
+            assert!(app_entry("Example".into(), missing.to_str().unwrap()).is_none());
+        }
     }
 
     #[test]
